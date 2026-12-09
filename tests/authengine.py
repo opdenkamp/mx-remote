@@ -559,6 +559,20 @@ def the_other_endpoints_copy_passes():
     m.later(0.001)
     assert dropped(m.receive(f))
 
+@case
+def a_forged_copy_is_dropped():
+    '''A frame with a verified frame's counter and tag but other bytes is no
+    copy of it: its tag is checked, and it is dropped.'''
+    c = Controller()
+    m = Member.paired(c, AuthMode.SIGNING)
+    m.learn(c)
+    f = c.signed(mesh_operation(CTRL, 1, OTHER), MESH_KEY)
+    assert passed(m.receive(f)) == (True, True)
+    forged = bytearray(f)
+    forged[24 + 4] ^= 1
+    assert dropped(m.receive(bytes(forged)))
+    assert passed(m.receive(f)) == (True, True), 'the copy'
+
 # ---- send rules ----
 
 def signed_by(datagram):

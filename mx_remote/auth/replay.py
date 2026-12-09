@@ -19,8 +19,8 @@ from typing import Callable
 from .crypto import ct_eq
 
 COPY_WINDOW = 0.1
-'''How long the other endpoint's copy of a verified frame passes on the
-strength of the first copy's tag, in seconds.'''
+'''How long the other endpoint's copy of a verified frame passes, its tag
+checked again, rather than being dropped as a replay, in seconds.'''
 CHALLENGE_RETRY = 2.0
 '''How long an unanswered CHALLENGE stands before another goes out.'''
 WINDOW_BITS = 64
@@ -64,8 +64,8 @@ class Precheck(Enum):
     '''What to do with a signed frame under a key this unit holds, before its
     tag has been checked.'''
     COPY = 'copy'
-    '''The other endpoint's copy of a frame just verified: pass it on without
-    checking the tag again.'''
+    '''The other endpoint's copy of a frame just verified: check its tag, and
+    pass it on rather than drop it as a replay.'''
     REPLAY = 'replay'
     '''Already taken, or too far below the highest: drop it unchecked.'''
     VERIFY = 'verify'

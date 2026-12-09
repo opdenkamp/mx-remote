@@ -729,6 +729,10 @@ class Engine:
         session, counter = signed.session, signed.counter
         check = self._replay.precheck(sender, session, counter, signed.tag, now)
         if (check == Precheck.COPY):
+            # The same counter and tag are no proof of the same frame: only
+            # the tag, checked, binds the bytes it came with.
+            if not signed.verify(keys):
+                return DROP
             return self._verified(sender, signed.strip(keys), now)
         if (check == Precheck.REPLAY) or not signed.verify(keys):
             return DROP
