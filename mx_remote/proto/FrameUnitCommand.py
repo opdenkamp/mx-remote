@@ -74,7 +74,11 @@ class FrameUnitCommand(FrameBase):
 
     @cached_property
     def network(self) -> UnitNetConfig|None:
-        '''The IP configuration a NET_CONFIG carries, when the frame holds one.'''
+        '''The IP configuration a NET_CONFIG carries, when the frame holds one.
+        Any other command carries none, though a LINK is long enough to read
+        as one.'''
+        if (self.command != UnitCommandKind.NET_CONFIG):
+            return None
         if (self.payload is None) or (len(self.payload) < (UNIT_COMMAND_SIZE + _NET_CONFIG_SIZE)):
             return None
         return parse_net_config(self.payload[UNIT_COMMAND_SIZE:UNIT_COMMAND_SIZE + _NET_CONFIG_SIZE])

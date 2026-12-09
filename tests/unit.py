@@ -349,6 +349,10 @@ assert f.flags == UnitCommandFlag.DHCP, f.flags
 assert f.network is None, 'a command without addresses'
 f = process_mxr_frame(mx, 0.0, frame(uid(0x20), 0x50, p + ADDRESSES), ADDR)
 assert f.network == NETWORK, f.network
+q = bytearray(p + ADDRESSES)
+q[16] = int(UnitCommandKind.LINK)
+f = process_mxr_frame(mx, 0.0, frame(uid(0x20), 0x50, bytes(q)), ADDR)
+assert f.command is UnitCommandKind.LINK and f.network is None, "a link's names read as addresses"
 print('decode cmd  :', f)
 
 print('ALL OK')
