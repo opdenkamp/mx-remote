@@ -62,6 +62,10 @@ BACKOFF_MIN = 10.0
 BACKOFF_MAX = 60.0
 '''A join that failed is tried again after 10 s, doubling up to 60 s, per
 address; a join that succeeds resets it.'''
+RELAY_PAYLOAD_MAX = 1420
+'''The largest mx_remote payload the controller relays to its mesh; it drops a
+frame carrying more.'''
+_MXR_HEADER_LEN = 24
 REPLAY_WINDOW = 64
 
 def proxy_available() -> bool:
@@ -241,10 +245,14 @@ class ProxyLink:
 
     def transmit(self, inner:bytes) -> int:
         '''Seal inner, a whole mx_remote frame, into DATA to the controller,
-        returning len(inner) when it was written whole, 0 when not joined or
-        when it was not.'''
+        returning len(inner) when it was written whole, 0 when not joined, when
+        its payload exceeds RELAY_PAYLOAD_MAX, or when it was not.'''
         s = self._session
         if (s is None):
+            return 0
+        if ((len(inner) - _MXR_HEADER_LEN) > RELAY_PAYLOAD_MAX):
+            _LOGGER.warning(f"not sending a {len(inner) - _MXR_HEADER_LEN}-byte payload: the controller relays "
+                            f"at most {RELAY_PAYLOAD_MAX} bytes")
             return 0
         s.sent += 1
         datagram = seal(s.d2c, self._ud, s.sent, inner)

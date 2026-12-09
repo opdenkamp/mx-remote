@@ -128,6 +128,17 @@ l.on_datagram(seal(C2D, UC, 8, proxy_frame(UC, bytes([7, 2]) + h('c2' * 16))), C
 assert l.mesh_uid is None, 'an INFO of another version was taken'
 print('join        : JOIN, PROOF and the first DATA are the published datagrams')
 
+# The controller relays a payload of at most 1420 bytes, so a longer one is
+# refused here rather than dropped there.
+from mx_remote.proto.Factory import create_mxr_frame
+l, w = joined_link()
+sent = len(w.sent)
+assert l.transmit(create_mxr_frame(bytes(16), 0x38, bytes(1421))) == 0, 'a payload over 1420 bytes was sent'
+assert len(w.sent) == sent
+fits = create_mxr_frame(bytes(16), 0x38, bytes(1420))
+assert l.transmit(fits) == len(fits) and len(w.sent) == sent + 1, 'a payload of 1420 bytes was refused'
+print('relay limit : a payload over 1420 bytes is refused')
+
 # ---- relayed mesh frames: delivered once, in any order, never replayed or forged
 unit = h('a5' * 16)
 def relayed(counter, uid=unit, key=C2D, sender=UC):
