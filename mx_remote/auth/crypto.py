@@ -42,6 +42,9 @@ LABEL_CLAIM_CODE = b'P8 mx_remote claim code'
 LABEL_PAKE = b'P8 mx_remote pake'
 LABEL_PAKE_CONFIRM = b'P8 mx_remote pake confirm'
 LABEL_MOVE_GRANT = b'P8 mx_remote move grant'
+LABEL_LOGIN = b'P8 mx_remote login'
+LABEL_LOGIN_CONTROLLER = b'P8 ctrl'
+LABEL_LOGIN_UNIT = b'P8 unit'
 
 CLAIM_CODE_LEN = 10
 
@@ -58,6 +61,17 @@ def ct_eq(a:bytes, b:bytes) -> bool:
     '''Compare two byte strings in time independent of where they differ.
     Unequal lengths compare unequal.'''
     return _hmac.compare_digest(bytes(a), bytes(b))
+
+def login_key(pair_key:bytes) -> bytes:
+    '''The login key a pair key gives for a unit's HTTP API:
+    HMAC(pair key, "P8 mx_remote login").'''
+    return hmac(pair_key, LABEL_LOGIN)
+
+def login_proof(login:bytes, controller:bool, nonce:bytes, cnonce:bytes) -> bytes:
+    '''A mesh login's proofs, HMAC(login key, label || nonce || cnonce): the
+    controller's under "P8 ctrl" when controller is set, the unit's under
+    "P8 unit" otherwise.'''
+    return hmac(login, LABEL_LOGIN_CONTROLLER if controller else LABEL_LOGIN_UNIT, bytes(nonce), bytes(cnonce))
 
 # ---- XChaCha20 ----
 

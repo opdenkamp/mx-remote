@@ -22,6 +22,7 @@ from ..Uid import MxrDeviceUid
 if TYPE_CHECKING:
     from ..auth.claim import ClaimCode, PairFlags, PairKey, PairingCode, PasswordSalt
     from ..auth.engine import CarryFrame, Engine, MoveGrant, Outbound
+    from ..auth.login import MeshLogin
     from ..auth.store import AuthMode, AuthStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -361,6 +362,17 @@ class RemoteAuth:
         not needed again.'''
         from ..auth.claim import PairKey
         return PairKey(self._derive_pair_key(_uid(member), member_public, code))
+
+    def auth_mesh_login(self, unit:MxrDeviceUid, unit_public:bytes, claimed:'PairKey|None') -> 'MeshLogin':
+        '''The login to unit's HTTP API under the pair key with it: claimed as
+        stored for it, or, with claimed None, the unclaimed key derived from
+        the two public keys, as auth_build_key() takes them.
+
+        The unit trusts the controller of its keys this way; the MeshLogin
+        proves the pair key and checks the unit's answer without handing the
+        key out. ValueError for a low-order public key.'''
+        from ..auth.login import MeshLogin
+        return MeshLogin(self._pair_key_with(_uid(unit), unit_public, claimed))
 
     def auth_send_pair(self, member:MxrDeviceUid) -> bool:
         '''Ask member for its public key (PAIR). A unit that pinned nothing

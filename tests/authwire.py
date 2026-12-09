@@ -381,4 +381,23 @@ password = PairFlags.from_wire(0x40)
 assert password.password and not password.claim and (password.to_wire() == 0x40)
 print('salt        : SALT and the PASSWORD flag')
 
+# The mesh login to a unit's HTTP API, from the documented formula.
+from mx_remote.auth.crypto import login_key
+from mx_remote.auth.login import MeshLogin
+pair_key, nonce, cnonce = run(0x00, 32), run(0x40, 16), run(0x80, 16)
+assert login_key(pair_key) == unhex('8a1e9e6ec74a06e81942a8492dbf92a89583a2ae40edb9fff9421820c20e5be4')
+login = MeshLogin(pair_key)
+assert login.proof(nonce, cnonce) == unhex('07fec424a65b0f30c14dd41d7b9d5eea27bdaaac9f30373bd4189008766ec974')
+server = unhex('0734911f128d55cabf98d58d784b81ff22a749342a3e370e75a6ed8d630698c4')
+assert login.verify(nonce, cnonce, server)
+assert not login.verify(cnonce, nonce, server), 'nonces swapped'
+assert not login.verify(nonce, cnonce, login.proof(nonce, cnonce)), "the controller's own proof"
+assert repr(login) == 'MeshLogin(..)'
+try:
+    login.proof(nonce[:15], cnonce)
+    raise AssertionError('a short nonce was taken')
+except ValueError:
+    pass
+print('mesh login  : the login key and both proofs')
+
 print('ALL OK')

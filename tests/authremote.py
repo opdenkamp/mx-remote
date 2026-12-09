@@ -856,4 +856,29 @@ def a_unit_pairs_by_its_password():
     other = PasswordSalt(bytes([0x5A]) * 16, 10_001)
     assert run(verifier, cpace.pake_ci_password(ctrl.raw, member.raw, other.salt, other.iterations))[0] == wrong
 
+@case
+def a_mesh_login_is_under_the_units_pair_key():
+    """A mesh login is under the claimed pair key the controller stored, and
+    without one under the unclaimed key both ends derive."""
+    from mx_remote.auth.login import MeshLogin
+    ctrl, member, _ = admission()
+    code = member.remote.auth_claim_code()
+    _, public = pubkey(ctrl, member)
+    claimed = ctrl.remote.auth_claimed_pair_key(member.uid, public, code)
+    nonce, cnonce = bytes([0x40]) * 16, bytes([0x80]) * 16
+    def proof(claimed):
+        return ctrl.remote.auth_mesh_login(member.uid, public, claimed).proof(nonce, cnonce)
+    def under(key):
+        return MeshLogin(key).proof(nonce, cnonce)
+    assert proof(claimed) == under(claimed.key)
+    keys = member.remote.auth.key_pair()
+    unclaimed = keys.pair_key(ctrl.raw, ctrl.remote.auth_public_key(), member.raw, keys.public, None)
+    assert proof(None) == under(unclaimed), "the member's own derivation"
+    assert proof(None) != proof(claimed)
+    try:
+        ctrl.remote.auth_mesh_login(member.uid, bytes(32), None)
+        raise AssertionError('a low-order key was taken')
+    except ValueError:
+        pass
+
 print(f'ALL OK ({cases} cases)')
