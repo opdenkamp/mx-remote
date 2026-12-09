@@ -76,6 +76,7 @@ SUITES = [
     'proxy',        # a client joined to a controller's driver proxy (needs mx_remote[proxy])
     'authwire',     # frame authentication's wire format against the reference vectors (needs mx_remote[auth])
     'authengine',   # what a unit takes, signs and keys under frame authentication (needs mx_remote[auth])
+    'authremote',   # clients pairing and signing over frame authentication (needs mx_remote[auth])
     'osdmessage',   # the message on a unit's output, read and written
     'downmix',      # how a OneIP output mixes down to stereo, read and written
     'controllerset', # what a mesh controller sets on a OneIP unit

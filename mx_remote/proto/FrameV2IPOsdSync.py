@@ -232,7 +232,10 @@ class FrameV2IPOsdSync(FrameBase):
     def from_management(self) -> bool:
         '''Whether units take a sync, and its settings, from the sender: it
         announces MANAGER, or it is the controller units follow, or, while no
-        unit has said whom it follows, it announces itself as one.'''
+        unit has said whom it follows, it announces itself as one. Never while
+        frame authentication withholds this frame's authority.'''
+        if getattr(self.mxr, 'authority_withheld', False):
+            return False
         if ((sender := self.remote_device) is None) or ((features := sender.features) is None):
             return False
         if (DeviceFeature.MANAGER in features):

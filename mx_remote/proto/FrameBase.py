@@ -143,7 +143,12 @@ class FrameBase:
         another mesh, or one being replaced, is not management. Until it has,
         which is the case for as long as a broadcast period after this client
         starts, the controller's own announcement of MESH_MASTER stands in for
-        it.'''
+        it.
+
+        No sender manages while frame authentication withholds this frame's
+        authority.'''
+        if getattr(self.mxr, 'authority_withheld', False):
+            return False
         if ((sender := self.remote_device) is None) or ((features := sender.features) is None):
             return False
         if DeviceFeature.MANAGER in features:

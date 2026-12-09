@@ -44,7 +44,11 @@ class FrameHello(FrameBase):
         this client is seen at all. Nothing on the receive side needs the rule -
         FrameHello reads its fields by offset with no length gate, so a peer may
         grow its own.'''
-        payload = [ (MXR_PROTOCOL_VERSION & 0xFF), ((MXR_PROTOCOL_VERSION >> 8) & 0xFF) ]
+        # The version this client takes frames up to: higher while it runs
+        # frame authentication, whose frames a unit sends only to a peer
+        # announcing it.
+        protocol = getattr(mxr, 'announced_protocol', MXR_PROTOCOL_VERSION)
+        payload = [ (protocol & 0xFF), ((protocol >> 8) & 0xFF) ]
         payload = append_payload_str(payload=payload, value=mxr.name, sz=16)
         # A unit reads the serial and version up to their first zero byte, so
         # one filling its 16 bytes would run on into the field after it.

@@ -531,6 +531,68 @@ See [Behind a OneIP controller](configuration.md#behind-a-oneip-controller).
 .. autodata:: mx_remote.proto.Constants.PROXY_ANNOUNCE_WINDOW
 ```
 
+## Frame authentication
+
+A client given `Remote(auth=store)` signs and checks frames as the mesh's mode
+says, takes the mesh keys from the controller of the keys it pairs with, and
+announces protocol 0x37. The application decides whom to pair and when to
+rekey; the `auth_*` methods build and send what that takes as the controller of
+the keys, and `MxrCallbacks.on_auth()` reports what happens. Needs the
+`mx_remote[auth]` extra; refused with `proxy`. While frames are authenticated a
+payload is at most 1420 bytes.
+
+```{eval-rst}
+.. autoclass:: mx_remote.remote.Auth.RemoteAuth
+   :members:
+
+.. autoclass:: mx_remote.remote.Auth.AuthStatus
+   :members:
+
+.. autoclass:: mx_remote.remote.Auth.AuthPeer
+   :members:
+
+.. autoclass:: mx_remote.remote.Auth.AuthJoin
+   :members:
+
+.. autoclass:: mx_remote.remote.Auth.AuthFrame
+   :members:
+
+.. autoclass:: mx_remote.remote.Auth.AuthResend
+   :members:
+
+.. autoclass:: mx_remote.remote.Auth.KeyControllerState
+   :members:
+
+.. autoclass:: mx_remote.remote.Auth.AuthNotConfigured
+
+.. autoclass:: mx_remote.auth.store.AuthStore
+   :members:
+
+.. autoclass:: mx_remote.auth.store.FileAuthStore
+
+.. autoclass:: mx_remote.auth.store.AuthMode
+   :members:
+
+.. autoclass:: mx_remote.auth.claim.ClaimCode
+   :members: parse
+
+.. autoclass:: mx_remote.auth.claim.PairingCode
+   :members:
+
+.. autoclass:: mx_remote.auth.claim.PairKey
+
+.. autoclass:: mx_remote.auth.claim.PairFlags
+   :members:
+
+.. autoclass:: mx_remote.auth.claim.PairingKind
+   :members:
+
+.. automodule:: mx_remote.auth.engine
+   :members: AuthEvent, Changed, KeyAcked, PubkeyReceived, PubkeyNotJoined, JoinRequested, JoinHeard,
+      HandedOver, StaleEpoch, PakeAgreed, WrongCode, SessionLearnt, PeerHeard, MoveRequested, MoveReplied,
+      MoveGrant
+```
+
 ## Names from before OneIP
 
 Releases up to 5.11 used the firmware's internal names in the public API: V2IP

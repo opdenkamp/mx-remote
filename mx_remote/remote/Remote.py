@@ -14,6 +14,7 @@ from ..compat import override
 import aiofiles
 import aiohttp
 from collections import deque
+from dataclasses import replace as dataclass_replace
 import os
 from pathlib import Path
 import random
@@ -23,6 +24,8 @@ from datetime import datetime, timezone
 
 from .ConnectionAsync import Announcer, ConnectionAsync
 from .Proxy import ProxyConfig, ProxyConnection, ProxyLink, proxy_available
+from .Auth import RemoteAuth
+from ..auth.store import AuthStore
 from ..const import MXR_HELLO_INTERVAL_MIN, MXR_HELLO_INTERVAL_RAND, __version__
 from .Device import Device
 from .Tree import DeviceTree
@@ -97,6 +100,27 @@ def _not_through_proxy(refused:Any) -> Any:
     return wrap
 
 _ACCEPT_UNANNOUNCED = (0x00, 0x01)
+
+_AUTH_OPCODE = 0x5A
+'''Frame authentication's opcode, which exists only on a client running it.'''
+_AUTH_PROTOCOL = 0x37
+'''The protocol version a client running frame authentication announces, and
+the stamp of its 0x5A frames.'''
+_AUTH_UID_FIELDS = ('peer', 'unit', 'other_mesh')
+'''The fields of an AuthEvent that hold a uid.'''
+
+def _public_event(event:Any) -> Any:
+    '''event, as on_auth() hands it on: the engine reports uids as their 16
+    bytes, the application gets MxrDeviceUid.'''
+    uids = {f: MxrDeviceUid(v) for f in _AUTH_UID_FIELDS if isinstance(v := getattr(event, f, None), bytes)}
+    return dataclass_replace(event, **uids) if uids else event
+
+_AUTH_STRANGER_OPS = (0, 4)
+'''The 0x5A ops still handled from a sender with no record: a CHALLENGE needs
+only an address to answer, and a KEY_ACK counts only once it verified. A peer
+that restarted signs its hello under a session this client has not learnt, so
+its hello is not handled until the sessions are learnt both ways, and that
+takes a CHALLENGE answered in each direction.'''
 
 def announced_only(features:DeviceFeature) -> DeviceFeature:
     """The features of the hello on an interface this client only announces
@@ -197,10 +221,10 @@ def _missed_state(before:_Heard|None, device:DeviceBase) -> bool:
     away, boot_bit = before
     return away and (boot_bit == (DeviceFeature.BOOT_BIT in features))
 
-class Remote(DeviceRegistry, ConnectionCallbacks):
+class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
     ''' Main component that handles the network connections and registration of remote devices '''
 
-    def __init__(self, target_ip:str|None=None, port:int|None=None, http_session:aiohttp.ClientSession|None=None, open_connection:bool=True, callbacks:MxrCallbacks|None=None, name:str="MXR Python", local_ip:str|None=None, broadcast:bool|None=None, addr_filter:str|None=None, uid_path:str|None=None, logo_port:int|None=None, serial:str=CLIENT_SERIAL, version:str|None=None, mesh_device:bool=False, dedicated_controller:bool=False, osd_sync:bool=False, announce_interfaces:list[str]|None=None, proxy:ProxyConfig|None=None) -> None:
+    def __init__(self, target_ip:str|None=None, port:int|None=None, http_session:aiohttp.ClientSession|None=None, open_connection:bool=True, callbacks:MxrCallbacks|None=None, name:str="MXR Python", local_ip:str|None=None, broadcast:bool|None=None, addr_filter:str|None=None, uid_path:str|None=None, logo_port:int|None=None, serial:str=CLIENT_SERIAL, version:str|None=None, mesh_device:bool=False, dedicated_controller:bool=False, osd_sync:bool=False, announce_interfaces:list[str]|None=None, proxy:ProxyConfig|None=None, auth:AuthStore|None=None) -> None:
         '''Initialise the remote controller.
 
         :param target_ip: for tests and development only: replaces both
@@ -275,6 +299,17 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
             previews, Device.get_api() and Device.get_log() are refused. Refuses
             target_ip, mesh_device, dedicated_controller, osd_sync and
             announce_interfaces.
+        :param auth: run frame authentication, keeping its record in this
+            store (mx_remote.auth.store.FileAuthStore keeps it in a file). This
+            client then answers the PAIR of a controller of the keys while
+            nothing is pinned - the controller auth_expect_pairing() names, the
+            mesh controller it follows, or any while it follows none - takes
+            the mesh keys that controller sends, and signs and checks frames as
+            the mesh's mode says. Its hello announces protocol 0x37.
+            MxrCallbacks.on_auth() reports what changes, and the auth_*
+            methods pair units as the controller of the keys. While frames are
+            authenticated a payload is at most 1420 bytes. Needs the
+            mx_remote[auth] extra; refused with proxy.
         '''
         DeviceRegistry.__init__(self)
         ConnectionCallbacks.__init__(self)
@@ -286,7 +321,22 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
                 raise ValueError(f"a driver proxy client cannot be run with {', '.join(clash)}")
             if not proxy_available():
                 raise ImportError("a driver proxy client needs the mx_remote[proxy] extra (cryptography)")
+        if (auth is not None):
+            if (proxy is not None):
+                raise ValueError("a driver proxy client does not authenticate frames")
+            from ..auth.crypto import available as auth_available
+            if not auth_available():
+                raise ImportError("frame authentication needs the mx_remote[auth] extra (cryptography)")
         self._proxy = proxy
+        self._auth_store = auth
+        self._auth_engine = None
+        # What frame authentication said of the frame being handled: whether
+        # it verified, and whether it carries management or controller
+        # authority.
+        self._auth_verified = False
+        self._authority_withheld = False
+        # What frame authentication asked to send while a datagram was handled.
+        self._auth_outbox:list[Any] = []
         if (broadcast is not None):
             warnings.warn("Remote(broadcast=...) is deprecated and ignored: both endpoints a unit has always run",
                           DeprecationWarning, stacklevel=2)
@@ -382,6 +432,20 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
     def protocol_version(self) -> int:
         ''' protocol version used by this library '''
         return MXR_PROTOCOL_VERSION
+
+    @property
+    def announced_protocol(self) -> int:
+        '''The protocol version this client's hello announces: AUTH_PROTOCOL
+        (0x37) while it runs frame authentication, else MXR_PROTOCOL_VERSION.
+        It is also the newest stamp this client takes.'''
+        return _AUTH_PROTOCOL if (self._auth_store is not None) else MXR_PROTOCOL_VERSION
+
+    @property
+    def authority_withheld(self) -> bool:
+        '''Whether the frame being handled carries no management or controller
+        authority: frame authentication took it plain from a keyed member, or
+        in mode enforced from any sender.'''
+        return self._authority_withheld
 
     @property
     def net_protocol_version_max(self) -> int:
@@ -505,6 +569,10 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
             controller = MxrDeviceUid(controller)
             if controller.empty:
                 controller = None
+        if (controller is None) and ((engine := self.auth) is not None):
+            # Leaving the mesh after its controller's UNREGISTER drops the keys.
+            engine.left_mesh(time.time())
+            self._deliver_auth_events()
         if (controller == self._mesh_controller):
             return
         self._mesh_controller = controller
@@ -872,10 +940,25 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
         It leaves by the endpoints a unit picks: by the one to is heard by when
         it is for that device alone, to both when it is for every unit at once,
         and otherwise to the group, and to the broadcast address as well while
-        some peer needs it. The hello goes to both at least every 30 s.'''
+        some peer needs it. The hello goes to both at least every 30 s.
+
+        While this client runs frame authentication, the frame goes out as the
+        mesh's mode says: signed, a hello with its plain copy after it, and
+        plain to a unit that is not a keyed peer. A payload over 1420 bytes is
+        refused then, and returns 0.'''
         if (self.conn is None):
             raise Exception("connection closed")
-        return self.conn.transmit(data, self._endpoints_for(data, to, time.time()))
+        endpoints = self._endpoints_for(data, to, time.time())
+        if ((engine := self.auth) is None):
+            return self.conn.transmit(data, endpoints)
+        from ..auth.frame import MAX_PAYLOAD
+        if ((len(data) - 24) > MAX_PAYLOAD):
+            _LOGGER.warning(f"not sending a {len(data) - 24}-byte payload: a frame carries at most {MAX_PAYLOAD} "
+                            "bytes while frames are authenticated")
+            return 0
+        direct_to = to.remote_id.byte_value if isinstance(to, Device) else None
+        sent = [self.conn.transmit(datagram, endpoints) for datagram in engine.outbound(data, direct_to)]
+        return sent[0]
 
     def _endpoints_for(self, data:bytes, to:DeviceBase|None, now:float) -> Endpoints:
         '''The endpoints a frame leaves by, as a unit picks them.'''
@@ -1863,15 +1946,37 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
         long enough to count as offline, only a hello brings it back. Both
         happen before the duplicate check, so the copy that loses the race still
         proves its path, and neither for an opcode past a unit's table. A
-        datagram repeating one received within _DUPLICATE_WINDOW is dropped.'''
-        proc = False
+        datagram repeating one received within _DUPLICATE_WINDOW is dropped.
+
+        While this client runs frame authentication, a signed frame is checked
+        first and handled as it would have arrived unsigned; one it drops goes
+        no further. What it asks to send waits for on_datagram_received.'''
         self._state_request = None
+        try:
+            if ((engine := self.auth) is not None):
+                verdict = engine.inbound(data, self.announced_protocol, timestamp, self._auth_outbox)
+                if (verdict.frame is None):
+                    self._deliver_auth_events()
+                    return
+                data = verdict.frame
+                self._auth_verified = verdict.verified
+                self._authority_withheld = not verdict.authority
+            self._process_frame(timestamp, data, addr, path)
+        finally:
+            self._auth_verified = False
+            self._authority_withheld = False
+            self._deliver_auth_events()
+
+    def _process_frame(self, timestamp:float, data:bytes, addr:tuple[str, int], path:Endpoints|None) -> None:
+        '''process_frame() for a datagram frame authentication passed.'''
+        proc = False
+        duplicate = False
         try:
             frame = process_mxr_frame(mxr=self, timestamp=timestamp, data=data, addr=addr)
             # An opcode this library decodes nothing of still has a header,
             # which is what a unit keeps its sender alive by.
             header:FrameHeader|None = frame.header if (frame is not None) else FrameHeader(self, data, addr)
-            if (header is not None) and (header.protocol > MXR_PROTOCOL_VERSION):
+            if (header is not None) and (header.protocol > self.announced_protocol):
                 # The stamp is the version at which this opcode's payload last
                 # changed, not the sender's version. Above ours means this
                 # opcode's layout is newer than we know: the frames we would
@@ -1882,7 +1987,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
                 # silences those opcodes until the library is bumped, not the
                 # mesh.
                 _LOGGER.debug(f"rx {addr[0]}: opcode {header.opcode:02X} needs protocol "
-                              f"{header.protocol:02X}, this build knows {MXR_PROTOCOL_VERSION:02X}")
+                              f"{header.protocol:02X}, this build knows {self.announced_protocol:02X}")
                 frame = header = None
             if (header is not None) and ((len(data) != 24 + header.payload_len)
                                          or (header.protocol == _BROKEN_PROTOCOL)):
@@ -1902,6 +2007,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
                     known.keep_alive()
                 if (path is not None) and self._is_duplicate(data, timestamp):
                     frame = None
+                    duplicate = True
             if (frame is not None) and (frame.header.remote_id != self.uid):
                 # A device announces itself before it sends anything else, so a
                 # frame from a uid with no record is one no device would act on.
@@ -1929,9 +2035,78 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
                 device = self.remotes.get(frame.remote_id)
                 if (device is not None) and _missed_state(before, device):
                     self._state_request = frame.remote_id
+                # A peer heard again may have restarted, under a session this
+                # client has not learnt: a frame it owes an ack for can go again.
+                if (self.auth is not None) and (frame.header.opcode == 0x00) and ((before is None) or before[0]):
+                    self.auth.heard(frame.remote_id.byte_value)
+            elif (header is not None) and (header.opcode == _AUTH_OPCODE) and (header.remote_id != self.uid) \
+                    and not duplicate:
+                self._on_auth_frame(header, data, timestamp)
         except Exception:
             _LOGGER.warning(f"failed to process frame: {traceback.format_exc()}")
             raise
+
+    def _on_auth_frame(self, header:FrameHeader, data:bytes, timestamp:float) -> None:
+        '''Hand a 0x5A frame to frame authentication: from a sender whose hello
+        this client has, or a CHALLENGE or KEY_ACK from any sender.'''
+        if ((engine := self.auth) is None):
+            return
+        sender = header.remote_id
+        if (sender not in self.remotes) and ((len(data) <= 24) or (data[24] not in _AUTH_STRANGER_OPS)):
+            return
+        from ..auth.engine import JoinFrom
+        if not self._controls_mesh:
+            join_from = JoinFrom.IGNORED
+        elif self._is_mesh_member(sender):
+            join_from = JoinFrom.MEMBER
+        else:
+            join_from = JoinFrom.STRANGER
+        controller = self._mesh_controller.byte_value if (self._mesh_controller is not None) else bytes(16)
+        engine.on_auth(data, self._auth_verified, controller, join_from, timestamp, self._auth_outbox)
+
+    def _is_mesh_member(self, uid:MxrDeviceUid) -> bool:
+        '''Whether uid is a member of the mesh this client controls.'''
+        device = self.remotes.get(uid)
+        return self._controls_mesh and (device is not None) and (device.mesh_master_uid == self.uid)
+
+    def _auth_join_listed(self, uid:bytes) -> bool:
+        return not self._is_mesh_member(MxrDeviceUid(uid))
+
+    def _send_auth_outbox(self) -> None:
+        '''Send what frame authentication asked for: a 0x5A op to the unit it
+        names alone when that unit is known, else to every unit; a discover
+        naming a unit to every unit, as any other.'''
+        outbox, self._auth_outbox = self._auth_outbox, []
+        if (self.conn is None):
+            return
+        for o in outbox:
+            if (o.opcode == _AUTH_OPCODE):
+                self._send_auth(o.payload, o.to)
+            elif ((pkt := FrameDiscover.construct(mxr=self, target=MxrDeviceUid(o.to))) is not None):
+                self.transmit(pkt.frame)
+        self._deliver_auth_events()
+
+    def _send_auth(self, payload:bytes, to:bytes) -> int:
+        '''Send a 0x5A frame, stamped with the version that announces it: to the
+        unit to alone when it is known, else to every unit. 0 when it did not
+        go out, as for a unit announcing an older protocol.'''
+        device = self.remotes.get(MxrDeviceUid(to)) if (to != bytes(16)) else None
+        if (device is not None) and (device.protocol != 0) and (device.protocol < _AUTH_PROTOCOL):
+            _LOGGER.warning(f"not sending opcode {_AUTH_OPCODE:02X} to {device}: it advertises protocol "
+                            f"{device.protocol:02X} and the opcode needs {_AUTH_PROTOCOL:02X}")
+            return 0
+        pkt = FrameBase.construct_base(mxr=self, opcode=_AUTH_OPCODE, protocol=_AUTH_PROTOCOL, payload=payload)
+        if (pkt is None) or (self.conn is None):
+            return 0
+        return self.transmit(pkt.frame, device)
+
+    def _deliver_auth_events(self) -> None:
+        '''Deliver what frame authentication reported to
+        MxrCallbacks.on_auth().'''
+        if (self._auth_engine is None):
+            return
+        for event in self._auth_engine.take_events():
+            self.callbacks.on_auth(_public_event(event))
 
     @override
     def on_datagram_received(self, data: bytes, addr: tuple[str, int], path:Endpoints|None=None) -> None:
@@ -1939,6 +2114,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
         open.'''
         timestamp = time.time()
         self.process_frame(timestamp=timestamp, data=data, addr=addr, path=path)
+        self._send_auth_outbox()
         if (self._state_request is not None):
             self._request_state(self._state_request)
         if self._judge_paths(timestamp):
@@ -2368,7 +2544,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
                 return
             if (frame.kind == KIND_DUMP) and ((config := self._mesh.configs.get(frame.subject)) is not None):
                 self.callbacks.on_mesh_config_received(dev, config)
-            elif (frame.kind == KIND_SET) and (frame.subject == self.uid) \
+            elif (frame.kind == KIND_SET) and (frame.subject == self.uid) and not self._authority_withheld \
                     and (dev.remote_id == self._mesh_controller):
                 self.callbacks.on_mesh_config_set_requested(dev, settings)
 
