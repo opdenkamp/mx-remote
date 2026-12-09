@@ -251,5 +251,24 @@ runtime._probe_once()
 assert stuck_seen == [stuck], 'the loop announces a device no further frame will complete'
 print('complete    : announced from the probe loop, on the expiry alone')
 
+# ---- a management client: complete on its hello, and again only once back
+# from offline. It needs no description, so nothing else holds it back while
+# it is gone.
+MANAGER = 1 << 19
+MGR = bytes(range(97, 113))
+rx_runtime_mgr = lambda pl: runtime.process_frame(time.time(), create_mxr_frame(MGR, 0x00, pl), ADDR)
+mgr_hello = struct.pack('<H', 0x28) + nm('Manager') + nm('P8SN44444444') + nm('4.7.9') + struct.pack('<I', MANAGER)
+rx_runtime_mgr(mgr_hello)
+mgr = runtime.get_by_uid(MxrDeviceUid(MGR))
+runtime._probe_once()
+assert stuck_seen.count(mgr) == 1, stuck_seen
+mgr._last_ping -= timedelta(seconds=mgr.offline_window)
+runtime._probe_once()
+assert not mgr.online and stuck_seen.count(mgr) == 1, 'announced complete while offline'
+rx_runtime_mgr(mgr_hello)
+runtime._probe_once()
+assert mgr.online and stuck_seen.count(mgr) == 2, stuck_seen
+print('complete    : a manager is announced again once back, not while offline')
+
 print()
 print('ALL OK')

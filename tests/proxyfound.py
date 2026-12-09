@@ -115,6 +115,27 @@ mx._probe_once()
 assert not dev.proxy_controller, 'the probe loop does not lapse a silent proxy'
 print('announce    : the probe loop lapses it')
 
+# ---- going offline: nothing is announced while it is gone, and once back it
+# is configured again only by an ANNOUNCE, which marks it first, as on a
+# controller that went silent long enough for both the mark and the device.
+from datetime import timedelta
+mx, seen, _ = fresh()
+hello(mx, 300.0)
+announce(mx, 301.0)
+dev = mx.get_by_uid(uid)
+dev._proxy_announced = time.time() - 31
+mx._probe_once()
+seen.events.clear()
+dev._last_ping -= timedelta(seconds=dev.offline_window)
+mx._probe_once()
+assert not dev.online and seen.events == [], 'configured again while offline: ' + repr(seen.events)
+hello(mx, 302.0)
+mx._probe_once()
+assert dev.online and seen.events == [], 'configured again before an ANNOUNCE: ' + repr(seen.events)
+announce(mx, 303.0)
+assert [e[0] for e in seen.events] == ['changed', 'found', 'complete'] and seen.events[2][2], seen.events
+print('announce    : after going offline, configured again by an ANNOUNCE only')
+
 # ---- any ANNOUNCE version marks: a controller this library cannot join
 # refuses with RESULT 5, which says why. Other sub-ops do not mark.
 mx, seen, _ = fresh()

@@ -199,7 +199,8 @@ class Device(DeviceBase):
 		self._heard_multicast:float|None = None
 		self._heard_broadcast:float|None = None
 		# When it last sent PROXY ANNOUNCE, as time.time(), None while it is no
-		# driver proxy; and whether it ever was one, which leaves it configured.
+		# driver proxy; and whether it has announced since it registered, last
+		# announced a reboot or last went offline, which leaves it configured.
 		self._proxy_announced:float|None = None
 		self._proxy_seen = False
 		self._online = True
@@ -450,10 +451,12 @@ class Device(DeviceBase):
 
 	def _await_config(self) -> None:
 		'''Treat the device as undescribed until it sends its bays again, as a
-		unit does for one that went offline or rebooted.'''
+		unit does for one that went offline or rebooted, or as a driver proxy
+		announces again.'''
 		self._have_config = False
 		self._bay_config_received = False
 		self._bays_arrived = False
+		self._proxy_seen = False
 
 	@override
 	def note_link_config(self) -> None:
@@ -685,7 +688,7 @@ class Device(DeviceBase):
 		if self._proxy_seen:
 			# nor has a controller's driver proxy, whose uplink hello names
 			# no mesh, and which answers nothing on the uplink; one that
-			# stopped announcing stays configured
+			# stopped announcing stays configured until it goes offline
 			return True
 		if not self.has_bays:
 			return False
@@ -1249,7 +1252,9 @@ class Device(DeviceBase):
 			self.call_callbacks()
 
 	def _check_config_complete(self) -> None:
-		if self.configuration_complete and not self._have_config:
+		# A device that went offline is described again once it is back: one
+		# that needs no description would otherwise be announced while offline.
+		if self.online and self.configuration_complete and not self._have_config:
 			# tell callbacks that all bays got registered for this device
 			self._have_config = True
 			self.callbacks.on_device_config_complete(self)
