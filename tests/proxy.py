@@ -135,6 +135,9 @@ l, w = joined_link()
 sent = len(w.sent)
 assert l.transmit(create_mxr_frame(bytes(16), 0x38, bytes(1421))) == 0, 'a payload over 1420 bytes was sent'
 assert len(w.sent) == sent
+assert l.transmit(HELLO_INNER) == len(HELLO_INNER) and w.sent[-1] == (HELLO_DATA, CTRL), \
+    'the refused frame took a counter'
+sent = len(w.sent)
 fits = create_mxr_frame(bytes(16), 0x38, bytes(1420))
 assert l.transmit(fits) == len(fits) and len(w.sent) == sent + 1, 'a payload of 1420 bytes was refused'
 print('relay limit : a payload over 1420 bytes is refused')
