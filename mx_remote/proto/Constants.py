@@ -821,6 +821,9 @@ class UnitCommandKind(IntEnum):
 	'''Keep a pending IP configuration.'''
 	LOCATE                  = 4
 	'''Start or stop locating the unit.'''
+	LINK                    = 5
+	'''Link one of the unit's bays to a bay of another device, or clear its
+	link.'''
 
 class UnitCommandFlag(IntFlag):
 	'''The flags of a unit command.'''

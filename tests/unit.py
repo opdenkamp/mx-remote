@@ -180,6 +180,81 @@ for bad in (UnitNetConfig('0.0.0.0', '255.255.255.0'), UnitNetConfig('239.1.2.3'
     refused(unit.set_unit_network(bad), f'network [{bad}]')
 print('refusals    : old units, non-units and networks a unit cannot hold')
 
+# ------------------------------------------------------------------ bay links
+
+HDMI_OUT, HDMI_IN = (1 << 0), (1 << 1)
+
+def bay_rec(port, mode, num, port_name, user_name, features=None):
+    if (features is None):
+        features = HDMI_OUT if mode == 1 else HDMI_IN
+    return bytes([port, mode, num, 0, 0]) + name(port_name) + name(user_name) + name('1080p') \
+        + struct.pack('<I', 0) + struct.pack('<I', features)
+
+def hello_as(sender, protocol, serial, features=UNIT, model='ONEIP'):
+    # The header carries the hello's own stamp; the version it announces is in
+    # the payload.
+    rx(sender, 0x00, struct.pack('<H', protocol) + name(model) + name(serial)
+                   + name('5.0.0') + struct.pack('<I', int(features)))
+    return mx.get_by_uid(MxrDeviceUid(sender))
+
+def padded(t):
+    return t.encode().ljust(17, b'\0')
+
+# A link names the unit's bay by direction and number, and the linked bay by
+# its device's serial and its name, each NUL-padded to 17 bytes. Every value
+# differs from its neighbours', so a field moved or swapped shows.
+lu = hello_as(uid(0x40), 0x38, 'LK0001')
+rx(uid(0x40), 0x02, bay_rec(3, 1, 2, 'Output 3', 'Kitchen') + bay_rec(4, 0, 5, 'Input 6', 'Bluray'))
+amp = hello_as(uid(0x41), 0x2C, 'AMP0123456789AB', DeviceFeature.MESH, model='PROAMP8')
+rx(uid(0x41), 0x02, bay_rec(1, 0, 1, 'Input 1', 'In') + bay_rec(2, 1, 1, 'Output 1', 'Zone'))
+out3, in6 = lu.get_by_portnum(3), lu.get_by_portnum(4)
+zone, amp_in = amp.get_by_portnum(2), amp.get_by_portnum(1)
+assert call(out3.link_bay(zone)) is True
+p = command()
+assert len(p) == 56, len(p)
+assert p[:16] == uid(0x40), 'the unit'
+assert p[16:22] == bytes([5, 0, 0, 0, 1, 2]), 'link, an output, bay 2'
+assert p[22:39] == padded('AMP0123456789AB') and p[39:56] == padded('Output 1'), p.hex()
+assert call(in6.link_bay(amp_in)) is True
+p = command()
+assert p[20:22] == bytes([0, 5]), 'an input, bay 5'
+assert p[39:56] == padded('Input 1')
+assert call(out3.unlink_bay()) is True
+p = command()
+assert len(p) == 56 and p[16:22] == bytes([5, 0, 0, 0, 1, 2])
+assert p[22:56] == bytes(34), 'empty names clear the link'
+
+# A link goes only to a device that takes one, and names only what its bay
+# report can carry back. Any device from 0x38 takes it, a OneIP unit or not.
+oldlu = hello_as(uid(0x42), 0x37, 'LK0002')
+rx(uid(0x42), 0x02, bay_rec(1, 1, 1, 'Output 1', 'Old'))
+refused(oldlu.get_by_portnum(1).link_bay(zone), 'a device below 0x38')
+refused(oldlu.get_by_portnum(1).unlink_bay(), 'unlinking on a device below 0x38')
+longs = hello_as(uid(0x43), 0x38, 'LONG0123456789AB')
+rx(uid(0x43), 0x02, bay_rec(1, 1, 1, 'Output 1', 'Long'))
+refused(out3.link_bay(longs.get_by_portnum(1)), 'a serial of 16 characters')
+blank = hello_as(uid(0x44), 0x38, '')
+rx(uid(0x44), 0x02, bay_rec(1, 1, 1, 'Output 1', 'Blank'))
+refused(out3.link_bay(blank.get_by_portnum(1)), 'no serial')
+rx(uid(0x40), 0x02, bay_rec(7, 2, 7, 'Other 7', 'Neither', features=0))
+refused(lu.get_by_portnum(7).link_bay(zone), 'a bay that is neither an input nor an output')
+member = hello_as(uid(0x45), 0x38, 'PA0001', DeviceFeature.MESH, model='PROAMP8')
+rx(uid(0x45), 0x02, bay_rec(1, 1, 1, 'Output 1', 'Amp'))
+assert call(member.get_by_portnum(1).link_bay(zone)) is True, 'a member that is not a OneIP unit'
+command()
+print('bay links   : both ends named, from 0x38 on any device, refused where the report cannot carry them')
+
+# The firmware's vectors: mxr_unit_command then mxr_unit_link.
+from mx_remote.proto.FrameUnitCommand import FrameUnitCommand
+source = hello_as(bytes(range(0x10, 0x20)), 0x38, 'SRC')
+link = FrameUnitCommand.construct_link(mx, source, False, 8, 'P8SN1271208', 'Output 1').payload
+assert link.hex() == ('101112131415161718191a1b1c1d1e1f0500000000085038534e313237313230380000000000'
+                      '004f75747075742031000000000000000000'), link.hex()
+unlink = FrameUnitCommand.construct_link(mx, source, True, 0, '', '').payload
+assert unlink.hex() == ('101112131415161718191a1b1c1d1e1f05000000010000000000000000000000000000000000'
+                        '000000000000000000000000000000000000'), unlink.hex()
+print("link vector : the firmware's two LINK payloads")
+
 # A unit says it can be located in bit 16 of its status flags, and that it is
 # being located in bit 17.
 def report_flags(flags):

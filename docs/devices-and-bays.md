@@ -34,6 +34,22 @@ An empty name asks the unit to reset the bay to its default. The unit picks
 that name itself, so the bay keeps its current name until the unit reports the
 new one in its next bay list.
 
+## Bay Links
+
+Link a bay to the bay of another device it is wired to, such as a OneIP
+output to an amplifier zone:
+
+```python
+await output.link_bay(amp_zone)
+await output.unlink_bay()
+```
+
+Any device from protocol 0x38 takes a link, a OneIP unit or not; an older one
+ignores it, so it is refused. The link names the other bay by its device's
+serial and its bay name, which the bay report carries in 15 characters each, so
+a longer one is refused. No answer comes: the device reports its bay when the
+link changed, and `on_bay_linked` follows.
+
 ## Bay Visibility
 
 Hide or show bays:

@@ -21,6 +21,7 @@ from ..proto.V2IPConfig import OneIPAudioFormat
 from ..proto.FrameEDIDProfile import FrameEDIDProfile
 from ..proto.FrameBayHide import FrameBayHide
 from ..proto.FrameSetName import FrameSetName, stored_name
+from ..proto.FrameUnitCommand import FrameUnitCommand, UNIT_LINK_NAME_LEN, UNIT_LINK_PROTOCOL
 from ..proto.FrameRCAction import FrameRCAction
 from ..proto.FrameTXRCKey import FrameTXRCKey
 from ..proto.FrameVolumeSet import FrameVolumeSet
@@ -1185,6 +1186,52 @@ class Bay(BayBase):
                 self.user_name = stored_name(name)
             return True
         return False
+
+    @override
+    async def link_bay(self, to:BayBase) -> bool:
+        '''Link this bay to the bay to of another device, as an installer does
+        when one is wired to the other, such as an output to an amplifier zone.
+        Any mesh member from protocol 0x38 takes it, a OneIP unit or not; an
+        older one ignores it, so it is refused.
+
+        Also refused for a bay that is neither an input nor an output, and for
+        a linked device without a serial, or whose serial or bay name exceeds
+        the 15 characters the bay report carries. The device takes the command
+        only from its mesh controller or a management application, which this
+        client announces itself as. Nothing acknowledges it: the device reports
+        its bay at once when the link changed, and on_bay_linked() follows.'''
+        serial = to.device.serial
+        # The device's bay report holds each in 16 bytes, NUL included.
+        def fits(name:str) -> bool:
+            return (name != '') and (len(name.encode()) < UNIT_LINK_NAME_LEN - 1) and ('\0' not in name)
+        if not fits(serial) or not fits(to.bay_name):
+            _LOGGER.warning(f"not linking {self} to {to}: its serial or bay name does not fit the bay report")
+            return False
+        return self._send_link(serial, to.bay_name)
+
+    @override
+    async def unlink_bay(self) -> bool:
+        '''Clear this bay's link. As link_bay().'''
+        return self._send_link('', '')
+
+    def _send_link(self, linked_serial:str, linked_bay:str) -> bool:
+        '''The one send behind link_bay() and unlink_bay().'''
+        device = self.device
+        if (device.protocol < UNIT_LINK_PROTOCOL):
+            _LOGGER.warning(f"not linking {self}: {device} predates bay links")
+            return False
+        if not (self.is_output or self.is_input):
+            _LOGGER.warning(f"not linking {self}: it is neither an input nor an output")
+            return False
+        try:
+            number = self.bay
+        except ValueError:
+            number = 0
+        frame = FrameUnitCommand.construct_link(mxr=device.registry, target=device, output=self.is_output,
+                                                bay=number, linked_serial=linked_serial, linked_bay=linked_bay)
+        if (frame is None):
+            return False
+        return (device.registry.transmit(frame.frame) == len(frame.frame))
 
     @override
     async def tx_action(self, action:RCAction) -> bool:

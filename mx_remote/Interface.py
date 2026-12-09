@@ -1512,6 +1512,16 @@ class BayBase(ABC):
         '''change the name of a bay; an empty name asks its unit to reset it to
         its default, which the bay takes once the unit reports it'''
 
+    async def link_bay(self, to:'BayBase') -> bool:
+        '''link this bay to the bay to of another device, as an installer does
+        when one is wired to the other, such as an output to an amplifier
+        zone'''
+        return False
+
+    async def unlink_bay(self) -> bool:
+        '''clear this bay's link, as link_bay() sets it'''
+        return False
+
     @abstractmethod
     async def tx_action(self, action:RCAction) -> bool:
         pass

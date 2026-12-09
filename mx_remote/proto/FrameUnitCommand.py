@@ -24,6 +24,11 @@ from ..Uid import MxrDeviceUid
 UNIT_COMMAND_SIZE = 20
 _NET_CONFIG_SIZE = 20
 
+UNIT_LINK_NAME_LEN = 17
+'''Bytes of each name a LINK carries, NUL-padded.'''
+UNIT_LINK_PROTOCOL = 0x38
+'''The protocol from which a device takes a LINK; an older one ignores it.'''
+
 class FrameUnitCommand(FrameBase):
     '''A command for one unit.'''
     @staticmethod
@@ -34,6 +39,18 @@ class FrameUnitCommand(FrameBase):
         payload = target.remote_id.byte_value + bytes([int(command), int(flags), 0, 0])
         if (network is not None):
             payload += b''.join(ipaddress.IPv4Address(a).packed for a in network.addresses)
+        return FrameBase.construct_base(target=target, mxr=mxr, opcode=0x50, payload=payload)
+
+    @staticmethod
+    def construct_link(mxr:DeviceRegistry, target:DeviceBase, output:bool, bay:int, linked_serial:str,
+                       linked_bay:str) -> FrameBase|None:
+        '''Build a LINK for target: the 20-byte command, then the bay's mode (0
+        input, 1 output) at 20, its bay number at 21, and the linked device's
+        serial at 22 and its bay's name at 39, each NUL-padded to
+        UNIT_LINK_NAME_LEN bytes, 56 in all. Empty names clear the link.'''
+        payload = target.remote_id.byte_value + bytes([int(UnitCommandKind.LINK), 0, 0, 0, int(output), bay])
+        for name in (linked_serial, linked_bay):
+            payload += name.encode()[:UNIT_LINK_NAME_LEN - 1].ljust(UNIT_LINK_NAME_LEN, b'\0')
         return FrameBase.construct_base(target=target, mxr=mxr, opcode=0x50, payload=payload)
 
     @cached_property
