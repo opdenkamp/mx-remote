@@ -51,9 +51,12 @@ class AuthOp:
     MOVE_REPLY = 16
     MOVE_GRANT = 17
     CARRY = 18
+    SALT = 19
 
 MOVE_FLAG_APPROVED = 1
 '''Set in MOVE_REPLY's flags: the old controller approved the move.'''
+PAKE_FLAG_PASSWORD = 1
+'''Set in PAKE's flags: the run is under the unit's login verifier.'''
 KEY_FLAG_ACTIVATE = 1
 '''Set in KEY's flags: the key becomes current on receipt.'''
 MEMBERS_PER_PAGE = 28
@@ -77,6 +80,7 @@ SUCCESSION_LEN = 108
 PAKE_LEN = 100
 PAKE_REPLY_LEN = 116
 MOVE_REQUEST_LEN = 68
+SALT_LEN = 40
 
 GRANT_LEN = 128
 '''A move grant:
@@ -256,6 +260,14 @@ class Pake:
     share: bytes
 
 @dataclass(frozen=True)
+class Salt:
+    '''20 salt[16] | 36 u32 iterations: how a unit derives its login
+    verifier, to target or every unit.'''
+    target: bytes
+    salt: bytes
+    iterations: int
+
+@dataclass(frozen=True)
 class PakeReply:
     '''20 unit_public[32] | 52 Yb[32] | 84 sid[16] | 100 Tb[16]'''
     target: bytes
@@ -292,7 +304,7 @@ class MoveGrant:
     grant: bytes
 
 AuthMsg = (Challenge | Response | Pubkey | LockedKey | KeyAck | LockedMembers | LockedCarry | LockedHandover | Pair
-           | LockedSuccession | Join | ShowCode | Pake | PakeReply | Cancel | MoveRequest | MoveReply | MoveGrant)
+           | LockedSuccession | Join | ShowCode | Pake | PakeReply | Cancel | MoveRequest | MoveReply | MoveGrant | Salt)
 
 def parse(p:bytes) -> AuthMsg|None:
     '''A 0x5A payload decoded, or None for an unknown op or a length that is
@@ -335,6 +347,8 @@ def parse(p:bytes) -> AuthMsg|None:
         return None
     if (op == AuthOp.SHOW_CODE) and (n == COMMON_LEN):
         return ShowCode(target)
+    if (op == AuthOp.SALT) and (n == SALT_LEN):
+        return Salt(target, p[20:36], u32(36))
     if (op == AuthOp.PAKE) and (n == PAKE_LEN):
         return Pake(target, p[20:36], p[36:68], p[68:100])
     if (op == AuthOp.PAKE_REPLY) and (n == PAKE_REPLY_LEN):
@@ -367,9 +381,14 @@ def join(flags:PairFlags, public:bytes, other_mesh:bytes|None) -> bytes:
 def show_code(target:bytes) -> bytes:
     return bytes(_common(AuthOp.SHOW_CODE, target))
 
-def pake(target:bytes, sid:bytes, public:bytes, share:bytes) -> bytes:
+def pake(target:bytes, flags:int, sid:bytes, public:bytes, share:bytes) -> bytes:
     '''PAKE: the controller's half of a CPace run with target.'''
-    return bytes(_common(AuthOp.PAKE, target) + sid + public + share)
+    return bytes(_common(AuthOp.PAKE, target, flags) + sid + public + share)
+
+def salt(target:bytes, salt:bytes, iterations:int) -> bytes:
+    '''SALT: how a unit derives its login verifier, to target or every
+    unit.'''
+    return bytes(_common(AuthOp.SALT, target) + salt + struct.pack('<I', iterations))
 
 def pake_reply(target:bytes, flags:int, public:bytes, share:bytes, sid:bytes, tag:bytes) -> bytes:
     '''PAKE_REPLY: a unit's half of the run, to the controller target.'''

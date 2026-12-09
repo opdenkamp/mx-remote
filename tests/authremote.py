@@ -21,7 +21,7 @@ from mx_remote.Interface import MeshOperationMessage, MeshSetting
 from mx_remote.auth import cpace, msg
 from mx_remote.auth.claim import ClaimCode, PairFlags, PairingCode, PairingKind, PairKey
 from mx_remote.auth.crypto import KeyPair, auth_key_id, pake_tag
-from mx_remote.auth.engine import (CarryReceived, JoinHeard, JoinRequested, KeyAcked, MoveReplied, MoveRequested, PakeAgreed,
+from mx_remote.auth.engine import (CarryReceived, PasswordSaltReceived, SALTS_MAX, JoinHeard, JoinRequested, KeyAcked, MoveReplied, MoveRequested, PakeAgreed,
                                    PeerHeard, PubkeyReceived, SessionLearnt, WrongCode, Changed)
 from mx_remote.auth.frame import Signed
 from mx_remote.auth.msg import AUTH_OPCODE, AUTH_PROTOCOL, AuthOp
@@ -492,11 +492,16 @@ def a_join_from_a_mesh_member_is_heard_not_listed():
 def otp_answer(ctrl, unit_uid, unit, pake, shown):
     '''A unit showing pairing codes, played by hand: its answer to pake under
     the code it shows, as the datagram it sends, and the pair key it agreed.'''
+    return pake_answer(ctrl, unit_uid, unit, pake, shown, cpace.pake_ci(ctrl.raw, unit_uid), 0x0D)
+
+def pake_answer(ctrl, unit_uid, unit, pake, prs, ci, wire_flags):
+    '''A unit's answer to pake under the run's prs and ci, with its
+    wire_flags, as the datagram it sends, and the pair key it agreed.'''
     m = msg.parse(pake)
     assert isinstance(m, msg.Pake)
-    flags = PairFlags.from_wire(0x0D)
+    flags = PairFlags.from_wire(wire_flags)
     scalar = bytes([0x62]) * 32
-    g = cpace.calculate_generator(shown, cpace.pake_ci(ctrl.raw, unit_uid), m.sid)
+    g = cpace.calculate_generator(prs, ci, m.sid)
     yb = cpace.scalar_mult(scalar, g)
     k = cpace.secret_point(scalar, m.share)
     assert k is not None
@@ -763,5 +768,92 @@ def a_carry_from_a_keyed_peer_is_reported():
     ctrl.hear(mover)
     events = ctrl.events.take()
     assert len(events) == 1 and isinstance(events[0], CarryReceived) and events[0].peer == mover.uid, events
+
+
+def knows_uid(unit, other, features=0):
+    """unit knows other, a uid alone, from a hello announcing the version that
+    pairs."""
+    def name(t):
+        return t.encode() + bytes(16 - len(t))
+    payload = struct.pack('<H', AUTH_PROTOCOL) + name('Unit') + name('P9SN12345678') + name('1.0') \
+        + struct.pack('<I', features)
+    unit.feed(create_mxr_frame(other, 0x00, payload))
+    unit.conn.take()
+
+def salt_from(unit, to, salt, iterations):
+    """A unit's SALT, to to or to every unit, as the datagram it sends."""
+    return plain_datagram(unit, msg.salt(to, salt, iterations))
+
+@case
+def a_units_salt_is_kept_from_its_pubkey_or_join():
+    """A unit's SALT is kept: one to this client always, one to every unit only
+    after a JOIN this mesh controller lists, and neither with an iteration
+    count outside the bounds."""
+    from mx_remote.auth.claim import PasswordSalt
+    ctrl, member, _ = admission()
+    ctrl.remote.set_mesh_controller(ctrl.uid)
+    unit = member.raw
+    salt = PasswordSalt(bytes([0x5A]) * 16, 10_000)
+    def heard(datagram):
+        ctrl.feed(datagram)
+        return ctrl.events.take()
+    def event(peer, salt):
+        return [PasswordSaltReceived(MxrDeviceUid(peer), salt)]
+    for iterations in (4095, 65537):
+        assert heard(salt_from(unit, ctrl.raw, bytes([0x5A]) * 16, iterations)) == [], iterations
+    assert heard(salt_from(unit, bytes(16), bytes([0x5A]) * 16, 10_000)) == []
+    assert ctrl.remote.auth_password_salt(member.uid) is None
+    for _ in range(2):
+        assert heard(salt_from(unit, ctrl.raw, bytes([0x5A]) * 16, 10_000)) == event(unit, salt)
+    assert ctrl.remote.auth_password_salt(member.uid) == salt
+
+    joining = Unit(31)
+    ctrl.knows(joining)
+    joining.remote.auth_send_join()
+    ctrl.hear(joining)
+    ctrl.events.take()
+    for iterations in (4096, 65536):
+        nxt = PasswordSalt(bytes([0x5B]) * 16, iterations)
+        assert heard(salt_from(joining.raw, bytes(16), bytes([0x5B]) * 16, iterations)) == event(joining.raw, nxt), \
+            iterations
+    again = salt_from(joining.raw, bytes(16), bytes([0x5B]) * 16, 65536)
+    assert heard(again) == [], 'an unchanged SALT after a JOIN'
+    listed = ctrl.remote.auth_joins()
+    assert len(listed) == 1 and listed[0].salt.iterations == 65536
+
+    # The oldest goes once SALTS_MAX units are held.
+    for n in range(SALTS_MAX):
+        knows_uid(ctrl, uid_n(100 + n))
+        ctrl.feed(salt_from(uid_n(100 + n), ctrl.raw, bytes([n]) * 16, 10_000))
+        ctrl.events.take()
+    assert ctrl.remote.auth_password_salt(member.uid) is None
+    assert ctrl.remote.auth_password_salt(U(100)) is not None
+
+@case
+def a_unit_pairs_by_its_password():
+    """The installer types the unit's login password: the controller's PAKE
+    under the verifier agrees the pair key. A wrong password, or an answer as
+    a code run, is a wrong code."""
+    from mx_remote.auth.claim import PasswordSalt
+    ctrl, member, _ = admission()
+    unit = KeyPair(bytes([0x61]) * 32)
+    salt = PasswordSalt(bytes([0x5A]) * 16, 10_000)
+    verifier = bytes([0x77]) * 32
+    def run(answer, ci):
+        pake = ctrl.remote.auth_build_pake_password(member.uid, unit.public, verifier, salt)
+        assert pake.payload[:2] == bytes([AuthOp.PAKE, 1])
+        reply, key = pake_answer(ctrl, member.raw, unit, pake.payload, answer, ci, 0x49)
+        ctrl.feed(reply)
+        return ctrl.events.take(), key
+    ci = cpace.pake_ci_password(ctrl.raw, member.raw, salt.salt, salt.iterations)
+    events, unit_key = run(verifier, ci)
+    assert len(events) == 1 and isinstance(events[0], PakeAgreed), events
+    assert events[0].peer == member.uid and events[0].key.key == unit_key
+    assert events[0].flags.password and events[0].flags.claim and events[0].flags.otp
+    wrong = [WrongCode(member.uid)]
+    assert run(bytes([0x78]) * 32, ci)[0] == wrong
+    assert run(verifier, cpace.pake_ci(ctrl.raw, member.raw))[0] == wrong
+    other = PasswordSalt(bytes([0x5A]) * 16, 10_001)
+    assert run(verifier, cpace.pake_ci_password(ctrl.raw, member.raw, other.salt, other.iterations))[0] == wrong
 
 print(f'ALL OK ({cases} cases)')

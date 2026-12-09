@@ -131,6 +131,31 @@ FLAG_SCREEN = 0x04
 FLAG_OTP = 0x08
 FLAG_UPGRADE = 0x10
 FLAG_PINNED = 0x20
+FLAG_PASSWORD = 0x40
+
+@dataclass(frozen=True)
+class PasswordSalt:
+    '''How a unit derives its login verifier from its password:
+    PBKDF2-HMAC-SHA256 over the password's UTF-8 with this salt and iteration
+    count, 32 bytes long (hashlib.pbkdf2_hmac('sha256', password, salt,
+    iterations)). That verifier is what a password run
+    (Remote.auth_build_pake_password()) takes, and as secret as the password.
+    ValueError for an iteration count outside ITERATIONS_MIN to
+    ITERATIONS_MAX.'''
+    salt: bytes
+    iterations: int
+
+    ITERATIONS_MIN = 4096
+    '''The fewest iterations taken.'''
+    ITERATIONS_MAX = 65536
+    '''The most iterations taken: a unit cannot make its controller spend
+    more.'''
+
+    def __post_init__(self) -> None:
+        if (len(self.salt) != 16):
+            raise ValueError('a password salt is 16 bytes')
+        if not (self.ITERATIONS_MIN <= self.iterations <= self.ITERATIONS_MAX):
+            raise ValueError(f'iterations are {self.ITERATIONS_MIN} to {self.ITERATIONS_MAX}')
 
 class PairingKind(Enum):
     '''How the controller of the keys pairs one unit.'''
@@ -179,16 +204,22 @@ class PairFlags:
     pinned: bool = False
     '''It holds another mesh's keys: it takes a KEY only with a code, whatever
     the other flags say.'''
+    password: bool = False
+    '''It pairs by CPace under its login password too
+    (Remote.auth_build_pake_password()), default password included. It sends
+    its PasswordSalt after every PUBKEY and JOIN.'''
 
     @classmethod
     def from_wire(cls, b:int) -> 'PairFlags':
         return cls(claim=bool(b & FLAG_CLAIM), open=bool(b & FLAG_OPEN), screen=bool(b & FLAG_SCREEN),
-                   otp=bool(b & FLAG_OTP), upgrade=bool(b & FLAG_UPGRADE), pinned=bool(b & FLAG_PINNED))
+                   otp=bool(b & FLAG_OTP), upgrade=bool(b & FLAG_UPGRADE), pinned=bool(b & FLAG_PINNED),
+                   password=bool(b & FLAG_PASSWORD))
 
     def to_wire(self) -> int:
         return ((FLAG_CLAIM if self.claim else 0) | (FLAG_OPEN if self.open else 0)
                 | (FLAG_SCREEN if self.screen else 0) | (FLAG_OTP if self.otp else 0)
-                | (FLAG_UPGRADE if self.upgrade else 0) | (FLAG_PINNED if self.pinned else 0))
+                | (FLAG_UPGRADE if self.upgrade else 0) | (FLAG_PINNED if self.pinned else 0)
+                | (FLAG_PASSWORD if self.password else 0))
 
     def pairing(self, code:ClaimCode|None) -> Pairing:
         '''How the controller of the keys pairs a unit that sent these flags,

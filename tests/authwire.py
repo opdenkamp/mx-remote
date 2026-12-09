@@ -354,7 +354,7 @@ ci = cpace.pake_ci(CONTROLLER, MEMBER)
 g = cpace.calculate_generator(b"042917", ci, sid)
 assert g == unhex("90c1d640f325d4c749d97c303d8a4d73d6bb5ce8b0e63e1aff04c7e92df6a66a")
 ya = cpace.scalar_mult(run(0xB0, 32), g)
-assert msg.pake(MEMBER, sid, C_KEYS.public, ya) == PAKE
+assert msg.pake(MEMBER, 0, sid, C_KEYS.public, ya) == PAKE
 yb = cpace.scalar_mult(run(0xD0, 32), g)
 k = cpace.secret_point(run(0xD0, 32), ya)
 assert k == unhex("301d913aa4e8215eab8f06efe24aed0ccc83b6060cdf0827ae2ccd7c6da0684c")
@@ -369,5 +369,16 @@ assert msg.parse(PAKE_REPLY) == msg.PakeReply(CONTROLLER, 0x0D, M_KEYS.public, y
 for b in (PAKE, PAKE_REPLY):
     assert msg.parse(b[:-1]) is None and msg.parse(b + b'\0') is None
 print('pake        : PAKE, PAKE_REPLY and the pair key they agree')
+
+# SALT and the PASSWORD flag, on the specification's layout alone.
+salt = run(0x90, 16)
+p = msg.salt(CONTROLLER, salt, 0x00012345)
+assert len(p) == 40 and p[:4] == bytes([AuthOp.SALT, 0, 0, 0]) and p[4:20] == CONTROLLER
+assert p[20:36] == salt and p[36:] == bytes([0x45, 0x23, 0x01, 0x00])
+assert msg.parse(p) == msg.Salt(CONTROLLER, salt, 0x00012345)
+assert msg.parse(p[:39]) is None
+password = PairFlags.from_wire(0x40)
+assert password.password and not password.claim and (password.to_wire() == 0x40)
+print('salt        : SALT and the PASSWORD flag')
 
 print('ALL OK')

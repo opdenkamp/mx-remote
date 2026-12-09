@@ -30,7 +30,7 @@ from .remote.Remote import Remote
 from .remote.Proxy import ProxyConfig
 from .remote.Auth import AuthFrame, AuthJoin, AuthNotConfigured, AuthPeer, AuthResend, AuthStatus, CarryPage, KeyControllerState
 from .auth.store import AuthMode, AuthStore, FileAuthStore
-from .auth.claim import ClaimCode, PairFlags, PairingCode, PairingKind, PairKey
+from .auth.claim import ClaimCode, PairFlags, PairingCode, PairingKind, PairKey, PasswordSalt
 from .Interface import *
 from .const import VERSION
 from .proto.Constants import MXR_PROTOCOL_VERSION, RCKey, RCAction, RCType

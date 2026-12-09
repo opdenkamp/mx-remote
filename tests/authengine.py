@@ -1159,7 +1159,7 @@ def a_unit_ignores_pake_and_cancel():
     '''This library shows no pairing codes: a unit built on it ignores PAKE and
     CANCEL.'''
     m = Member()
-    m.auth(auth(CTRL, msg.pake(ME, fill(1, 16), KeyPair(fill(0x51)).public, fill(9))))
+    m.auth(auth(CTRL, msg.pake(ME, 0, fill(1, 16), KeyPair(fill(0x51)).public, fill(9))))
     m.auth(auth(CTRL, msg.cancel(ME)))
     assert m.sent() == []
     assert m.engine.take_events() == []
@@ -1780,6 +1780,67 @@ def a_pake_run_agrees_the_pair_key():
     e.on_auth(auth(member, PAKE_REPLY), False, controller, JoinFrom.IGNORED, 0.0, out)
     assert e.take_events() == [PakeAgreed(member, PairFlags.from_wire(0x0D), PairKey(PAKE_PAIR_KEY))]
     assert out == []
+
+# A password run from the firmware: controller run(0x10), its secret run(0x80)
+# and scalar run(0x40); unit run(0x20), its secret run(0xA0) and scalar
+# run(0x60); sid run(0x30); the unit's flags CLAIM | SCREEN | OTP | PASSWORD;
+# the password "correct horse battery staple", salt run(0x00) and 4096
+# iterations.
+PASSWORD_PRS = bytes.fromhex("c4120a097ae5a3c78f702c4c8a719bc2fc0ede03832cf915ca8d96da09a68f66")
+PASSWORD_CI = bytes.fromhex("101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"
+                            "000102030405060708090a0b0c0d0e0f00100000")
+PASSWORD_UNIT_PUBLIC = bytes.fromhex("605a725d2a4adfeeb1a29e17edd621c1b7593ee8cdbc44ac6c4ab6e2f805d23c")
+PASSWORD_G = bytes.fromhex("e29d2292fe819034c8be84b7f43b7a1976d33b8b0854b3e91fbe34c6949c3e72")
+PASSWORD_YA = bytes.fromhex("f1002709f0b255c7488c966aedd901696f8e78242d32d2223e58b36a44f1594e")
+PASSWORD_YB = bytes.fromhex("6d0923ea0e36a399d1c535052112037213fd6131a16a5d0199d1d2aeea75d176")
+PASSWORD_K = bytes.fromhex("e0ca85942cfd5ea8ad27c595feab13b6696a2dea2a4bc21edf8a553acc63391c")
+PASSWORD_ISK = bytes.fromhex("b5ff20e0f2bbfcfd9f5f3d9c65a3d92ec0d3b4a846e3dd5463e1d7aeaef5d5b2"
+                             "18aaea43abaca44573c0ec4d92982bedbb042d40d9eba1ff87ff0136d556e76a")
+PASSWORD_TB = bytes.fromhex("427527e65e33aab95271aa9cc50a5500")
+PASSWORD_PAIR_KEY = bytes.fromhex("56dd0e4c694b597f70f2718f90b4b7a287fefb6958646d767f99969e058a44b2")
+
+@case
+def a_password_run_agrees_the_pair_key():
+    '''The firmware's password run: the login verifier, the channel
+    identifier and every CPace value match, and the engine agrees the same
+    pair key.'''
+    import hashlib
+    from mx_remote.auth.claim import PasswordSalt
+    from mx_remote.auth.engine import PakeAgreed
+    controller, unit_uid = run(0x10, 16), run(0x20, 16)
+    starts = iter((0x80, 0x30, 0x40))
+    def scripted(n):
+        return bytes([1]) * 4 if (n == 4) else run(next(starts), n)
+    unit = KeyPair(run(0xA0, 32))
+    assert unit.public == PASSWORD_UNIT_PUBLIC
+    prs = hashlib.pbkdf2_hmac('sha256', b'correct horse battery staple', run(0x00, 16), 4096)
+    assert prs == PASSWORD_PRS
+    salt = PasswordSalt(run(0x00, 16), 4096)
+    ci = cpace.pake_ci_password(controller, unit_uid, salt.salt, salt.iterations)
+    assert ci == PASSWORD_CI
+    e = Engine(MemStore(), controller, 0.0, scripted)
+    pake = e.start_pake_password(unit_uid, unit.public, prs, salt, 0.0)
+    e.take_events()
+    assert pake[:2] == bytes([AuthOp.PAKE, msg.PAKE_FLAG_PASSWORD])
+    p = msg.parse(pake)
+    assert p.sid == run(0x30, 16) and p.public == KeyPair(run(0x80, 32)).public and p.share == PASSWORD_YA
+    g = cpace.calculate_generator(prs, ci, p.sid)
+    assert g == PASSWORD_G
+    yb = cpace.scalar_mult(run(0x60, 32), g)
+    assert yb == PASSWORD_YB
+    k = cpace.secret_point(run(0x60, 32), p.share)
+    assert k == PASSWORD_K
+    flags = PairFlags.from_wire(0x4D)
+    isk = cpace.isk(p.sid, k, p.share, p.public, yb, unit.public + bytes([flags.to_wire()]))
+    assert isk == PASSWORD_ISK
+    tag = pake_tag(isk)
+    assert tag == PASSWORD_TB
+    unit_key = unit.pake_pair_key(p.public, isk)
+    assert unit_key == PASSWORD_PAIR_KEY
+    reply = msg.pake_reply(controller, 0x4D, unit.public, yb, p.sid, tag)
+    out = []
+    e.on_auth(auth(unit_uid, reply), False, controller, JoinFrom.IGNORED, 0.0, out)
+    assert e.take_events() == [PakeAgreed(unit_uid, flags, PairKey(unit_key))]
 
 if __name__ == '__main__':
     for f in CASES:

@@ -88,3 +88,9 @@ def pake_ci(controller:bytes, unit:bytes) -> bytes:
     '''The channel identifier of a pairing run: the controller's uid, then the
     unit's.'''
     return bytes(controller) + bytes(unit)
+
+def pake_ci_password(controller:bytes, unit:bytes, salt:bytes, iterations:int) -> bytes:
+    '''The channel identifier of a password run: pake_ci(), then the unit's
+    salt and iteration count, so a transcript of a code run never passes as a
+    password run.'''
+    return pake_ci(controller, unit) + bytes(salt) + iterations.to_bytes(4, 'little')

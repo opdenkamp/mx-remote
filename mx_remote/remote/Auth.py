@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 from ..Uid import MxrDeviceUid
 
 if TYPE_CHECKING:
-    from ..auth.claim import ClaimCode, PairFlags, PairKey, PairingCode
+    from ..auth.claim import ClaimCode, PairFlags, PairKey, PairingCode, PasswordSalt
     from ..auth.engine import CarryFrame, Engine, MoveGrant, Outbound
     from ..auth.store import AuthMode, AuthStore
 
@@ -99,6 +99,9 @@ class AuthJoin:
     '''The fingerprint of public.'''
     heard: float
     '''When its last JOIN arrived, as time.time().'''
+    salt: 'PasswordSalt|None' = None
+    '''How it derives its login verifier, with PairFlags.password: what its
+    latest SALT carried.'''
 
 @dataclass(frozen=True)
 class AuthFrame:
@@ -229,7 +232,7 @@ class RemoteAuth:
             return []
         return [AuthJoin(MxrDeviceUid(uid), j.flags, j.public,
                          None if (j.other_mesh is None) else MxrDeviceUid(j.other_mesh),
-                         _fingerprint(j.public), j.heard)
+                         _fingerprint(j.public), j.heard, e.password_salt(uid))
                 for uid, j in e.joins(time.time()) if self._auth_join_listed(uid)]
 
     def auth_reject_join(self, uid:MxrDeviceUid) -> bool:
@@ -384,6 +387,27 @@ class RemoteAuth:
         if (payload is None):
             raise ValueError('a low-order public key refuses pairing')
         return AuthFrame(MxrDeviceUid(member), 0, payload)
+
+    def auth_build_pake_password(self, member:MxrDeviceUid, member_public:bytes, verifier:bytes,
+                                 salt:'PasswordSalt') -> AuthFrame:
+        '''Start pairing member by its login password, as auth_build_pake()
+        does by a pairing code. Send it only to a unit whose latest PUBKEY or
+        JOIN carried PairFlags.password. verifier is its login verifier,
+        derived from the password the installer typed with salt, the unit's
+        (PasswordSaltReceived, auth_password_salt()). The answer arrives as
+        PakeAgreed or WrongCode. ValueError for a low-order public key.'''
+        payload = self._engine().start_pake_password(_uid(member), bytes(member_public), bytes(verifier), salt,
+                                                     time.time())
+        self._deliver_auth_events()
+        if (payload is None):
+            raise ValueError('a low-order public key refuses pairing')
+        return AuthFrame(MxrDeviceUid(member), 0, payload)
+
+    def auth_password_salt(self, peer:MxrDeviceUid) -> 'PasswordSalt|None':
+        '''The latest salt and iteration count peer sent
+        (PasswordSaltReceived).'''
+        e = self.auth
+        return None if (e is None) else e.password_salt(_uid(peer))
 
     def auth_build_key(self, member:MxrDeviceUid, member_public:bytes, claimed:'PairKey|None', epoch:int,
                        mesh_key:bytes, mode:'AuthMode', activate:bool, seq:int) -> AuthFrame:

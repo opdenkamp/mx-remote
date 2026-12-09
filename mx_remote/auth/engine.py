@@ -17,7 +17,7 @@ import os
 import struct
 from typing import Callable
 from . import cpace, msg
-from .claim import ClaimCode, PairFlags, PairKey, PairingCode
+from .claim import ClaimCode, PairFlags, PairKey, PairingCode, PasswordSalt
 from .crypto import EpochKeys, KeyPair, ct_eq, pake_tag
 from .frame import STAMP_MASK, Signed, sign
 from .msg import AUTH_OPCODE, MEMBERS_PER_PAGE, AuthOp
@@ -41,6 +41,8 @@ STALE_EPOCH_EVERY = 60.0
 HOUR = 3600.0
 JOINS_MAX = 16
 '''The join requests a mesh controller holds.'''
+SALTS_MAX = 32
+'''The units whose PasswordSalt a mesh controller holds.'''
 JOIN_LISTED = 120.0
 '''How long a join request is listed after its last JOIN.'''
 JOIN_REJECTED = HOUR
@@ -174,9 +176,10 @@ class StaleEpoch(AuthEvent):
 
 @dataclass(frozen=True)
 class PakeAgreed(AuthEvent):
-    '''A unit answered this client's PAKE (Remote.auth_build_pake()) with the
-    code the installer typed: key is the pair key with it, to store and pass
-    as claimed to every KEY, MEMBERS and HANDOVER for it.'''
+    '''A unit answered this client's PAKE (Remote.auth_build_pake(),
+    Remote.auth_build_pake_password()) with the code or password the
+    installer typed: key is the pair key with it, to store and pass as claimed
+    to every KEY, MEMBERS and HANDOVER for it.'''
     peer: bytes
     flags: PairFlags
     '''Its flags, as the run bound them.'''
@@ -184,9 +187,10 @@ class PakeAgreed(AuthEvent):
 
 @dataclass(frozen=True)
 class WrongCode(AuthEvent):
-    '''A unit answered this client's PAKE under another code than the one the
-    installer typed, or its share was a low-order point. The run is over: the
-    installer may type the code again, which starts a new run.'''
+    '''A unit answered this client's PAKE under another code or password than
+    the one the installer typed, or its share was a low-order point. The run
+    is over: the installer may type it again, which starts a new run. Wrong
+    codes and wrong passwords count towards one lock on the unit.'''
     peer: bytes
 
 @dataclass(frozen=True)
@@ -260,6 +264,15 @@ class CarryReceived(AuthEvent):
     '''The controller moving to this one.'''
     frame: CarryFrame
     '''The page, still locked.'''
+
+@dataclass(frozen=True)
+class PasswordSaltReceived(AuthEvent):
+    '''A unit with PairFlags.password told how it derives its login verifier:
+    after its PUBKEY to this client, or after a JOIN this mesh controller
+    lists, when it changed. Nothing authenticates it: a wrong salt only makes
+    the password run fail. Remote.auth_password_salt() keeps the latest.'''
+    peer: bytes
+    salt: PasswordSalt
 
 def _carry_shaped(p:msg.LockedCarry) -> bool:
     '''A CARRY page within its batch: at most CARRY_PAGES_MAX pages, each
@@ -405,6 +418,8 @@ class Engine:
         self._joins:dict[bytes, Joining] = {}
         '''The join requests this unit took as a mesh controller.'''
         self._pake_runs:dict[bytes, _PakeRun] = {}
+        self._salts:dict[bytes, tuple[PasswordSalt, float]] = {}
+        '''The latest SALT of each unit, and when it arrived.'''
         '''The CPace runs this unit started as the controller of the keys.'''
         self._session = self._fresh_session()
         self._adopt(rec)
@@ -656,19 +671,49 @@ class Engine:
         under the code the installer typed, and return its PAKE. A run already
         held with member is dropped, as is the oldest when PAKE_RUNS_MAX are
         held. None for a low-order member_public.'''
+        return self._start_run(member, member_public, code.ascii, cpace.pake_ci(self.me, member), 0, now)
+
+    def start_pake_password(self, member:bytes, member_public:bytes, verifier:bytes, salt:PasswordSalt,
+                            now:float) -> bytes|None:
+        '''start_pake() under the unit's login verifier, which it derives with
+        salt.'''
+        ci = cpace.pake_ci_password(self.me, member, salt.salt, salt.iterations)
+        return self._start_run(member, member_public, bytes(verifier), ci, msg.PAKE_FLAG_PASSWORD, now)
+
+    def _start_run(self, member:bytes, member_public:bytes, prs:bytes, ci:bytes, flags:int,
+                   now:float) -> bytes|None:
         keys = self.key_pair()
         if not keys.pairs_with(member_public):
             return None
         sid = self._random(16)
         scalar = self._random(32)
-        g = cpace.calculate_generator(code.ascii, cpace.pake_ci(self.me, member), sid)
+        g = cpace.calculate_generator(prs, ci, sid)
         if ((share := cpace.scalar_mult(scalar, g)) is None):
             return None
         self._pake_runs.pop(member, None)
         if (len(self._pake_runs) >= PAKE_RUNS_MAX):
             del self._pake_runs[min(self._pake_runs, key=lambda u: self._pake_runs[u].started)]
         self._pake_runs[member] = _PakeRun(sid, scalar, share, bytes(member_public), now)
-        return msg.pake(member, sid, keys.public, share)
+        return msg.pake(member, flags, sid, keys.public, share)
+
+    def _take_salt(self, sender:bytes, to_me:bool, salt:PasswordSalt, now:float) -> None:
+        '''Keep a unit's SALT: one to this client answers its PAIR, one to every
+        unit follows a JOIN, kept only from a unit whose request this mesh
+        controller holds. The oldest goes once SALTS_MAX units are held.'''
+        if not to_me and (sender not in self._joins):
+            return
+        held = self._salts.get(sender)
+        changed = (held is None) or (held[0] != salt)
+        if (held is None) and (len(self._salts) >= SALTS_MAX):
+            del self._salts[min(self._salts, key=lambda u: self._salts[u][1])]
+        self._salts[sender] = (salt, now)
+        if to_me or changed:
+            self._events.append(PasswordSaltReceived(sender, salt))
+
+    def password_salt(self, peer:bytes) -> PasswordSalt|None:
+        '''The latest SALT peer sent.'''
+        held = self._salts.get(peer)
+        return None if (held is None) else held[0]
 
     def _take_pake_reply(self, sender:bytes, reply:msg.PakeReply, now:float) -> None:
         '''Take a PAKE_REPLY to a run this unit holds with sender. A reply for
@@ -993,6 +1038,12 @@ class Engine:
             self._events.append(MoveRequested(sender, m.unit, m.public))
         elif isinstance(m, msg.MoveReply) and (target == self.me):
             self._take_move_reply(sender, m.flags, m.grant)
+        elif isinstance(m, msg.Salt):
+            try:
+                salt = PasswordSalt(m.salt, m.iterations)
+            except ValueError:
+                return
+            self._take_salt(sender, target == self.me, salt, now)
         elif isinstance(m, msg.LockedCarry) and (target == self.me) and _carry_shaped(m):
             self._events.append(CarryReceived(sender, CarryFrame(header, m)))
 
