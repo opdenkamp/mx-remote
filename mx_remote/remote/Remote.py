@@ -27,7 +27,7 @@ from ..const import MXR_HELLO_INTERVAL_MIN, MXR_HELLO_INTERVAL_RAND, __version__
 from .Device import Device
 from .Tree import DeviceTree
 from .AudioRoute import audio_path
-from ..Interface import ConnectionCallbacks, DeviceRegistry, MxrDeviceUid, BayLinks, BayBase, DeviceBase, MxrCallbacks, AudioEndpoint, AudioHop, OneIPDeviceSettings, OneIPPowerSaveSchedule, OneIPPtpMessages, OsdSyncContent, OsdSyncReport, OsdSyncRequest, ThirdPartyVendor, MeshOperationMessage, MeshConfig, MeshReplaceable, MeshReplaceUnit, MeshSetting, MeshBay, MeshBays, MeshPort, PortMetadata, PortMetadataField, PortMetadataStore, OneIPStreamSources, DeviceTreeEntry, UnitStatus
+from ..Interface import ConnectionCallbacks, DeviceRegistry, MxrDeviceUid, BayLinks, BayBase, DeviceBase, MxrCallbacks, AudioEndpoint, AudioHop, OneIPDeviceSettings, OneIPPowerSaveSchedule, OneIPPtpMessages, OsdSyncContent, OsdSyncReport, OsdSyncRequest, ThirdPartyVendor, MeshOperationMessage, MeshConfig, MeshReplaceable, MeshReplaceUnit, MeshSetting, MeshBay, MeshBays, MeshPort, PortMetadata, PortMetadataField, PortMetadataStore, port_name_matches, OneIPStreamSources, DeviceTreeEntry, UnitStatus
 from ..proto.Constants import MXR_PROTOCOL_VERSION, THIRD_PARTY_PAYLOAD_MAX, DeviceFeature, Endpoints, OsdSyncWhat, MESH_REPLACE_NAME_MAX, MESH_REPLACE_UNITS_MAX, MeshReplaceResult, UNIT_MAX_TEMPERATURES, MESH_BAYS_MAX, ControllerRole, CONTROLLER_PARTS_MAX, OSD_SETTINGS_ASKED, OSD_SYNC_RECORDS_MAX, OSD_PREVIEW_TIMEOUT_MAX, OsdPreviewAction, OsdSyncState, ProxyStatus
 from ..proto.FrameDiscover import FrameDiscover, constructFrameDiscover
 from ..proto.Factory import process_mxr_frame
@@ -43,7 +43,7 @@ from ..proto.FrameMeshConfig import (FrameMeshConfig, crc32, encode_bays, encode
                                      KIND_METADATA, KIND_METADATA_INDEX, KIND_METADATA_REQUEST,
                                      port_metadata_request_payload)
 from .Mesh import MeshKeeper
-from .Metadata import MetadataKeeper, MetadataRefused, next_index_interval
+from .Metadata import LONG_NAME, MetadataKeeper, MetadataRefused, next_index_interval, valid_long_name
 from .Controller import ControllerPull, OwnController
 from ..proto.FrameControllerState import FrameControllerState, KIND_DATA as STATE_DATA, KIND_REQUEST as STATE_REQUEST, StateHeader
 from ..proto.FrameSetInstaller import FrameSetInstaller
@@ -678,6 +678,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
                 self._reask(uid)
         self._check_controller_pulls(time.time())
         self._metadata.check_index(self.uid, self._controls_mesh, time.time(), next_index_interval)
+        self._metadata.check_long_name_push(self.uid, self._mesh_controller, time.time())
         self._send_metadata()
         self._forget_silent()
         if (len(self.remotes) == 0) and ((time.time() - self._discover_timeout) >= _DISCOVER_COVERS):
@@ -1397,11 +1398,13 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
         device_type and logo, on the mesh controller; every unit holds them and
         returns them with its ports, and this client takes part as a unit
         does. As a member it follows its controller's index, as controller it
-        sends its own, and it answers every request for a port's metadata.'''
+        sends its own, and it answers every request for a port's metadata.
+        A key starting with _, the system's, is left out.'''
         return self._metadata.get(port)
 
     def port_metadata_store(self) -> PortMetadataStore:
-        '''All the port metadata this client holds, with its generation: what a
+        '''All the port metadata this client holds, with its generation and the
+        system's keys: what a
         controller persists, and restores with restore_port_metadata().'''
         return self._metadata.store()
 
@@ -1438,8 +1441,11 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
         a-z, 0-9, _ and -, a value other than 1 to 255 bytes without control
         characters, " or \\, or a key set twice. (Metadata received with a
         repeated key is taken as it is, as a unit takes it, and
-        restore_port_metadata() takes it back.)'''
-        if (self._mesh_controller is not None) and not self._controls_mesh:
+        restore_port_metadata() takes it back.)
+
+        fields are the installer's: a key starting with _ is refused, and the
+        port's system fields, such as its long name, are kept after them.'''
+        if self._follows_another:
             _LOGGER.warning("not setting port metadata: a mesh member's port metadata is set on its controller")
             return False
         try:
@@ -1448,6 +1454,81 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
             _LOGGER.warning(f"not setting port metadata: {e}")
             return False
         return self._send_metadata()
+
+    @property
+    def _follows_another(self) -> bool:
+        '''Whether this client follows another unit as its mesh controller.'''
+        return (self._mesh_controller is not None) and not self._controls_mesh
+
+    def port_long_name(self, port:MeshPort) -> str|None:
+        '''The long name of port this client holds: its _name, 16 to 32 bytes.
+        None when it holds none.
+
+        A bay name of 16 to 32 bytes travels as the port metadata field _name,
+        since every other frame carries its first 15 (BAY_NAME_WIRE_MAX).
+        port_metadata() leaves it out, as it leaves out every key starting with
+        _, the system's.'''
+        return self._metadata.long_name(port)
+
+    def bay_name(self, port:MeshPort, reported:str) -> str:
+        '''The name to show for the bay of port whose name a frame carried as
+        reported: its long name when reported is that, or its first 15 bytes
+        (port_name_matches()), otherwise reported.'''
+        long = self.port_long_name(port)
+        return long if (long is not None) and port_name_matches(reported, long) else reported
+
+    async def set_port_long_name(self, port:MeshPort, name:str|None) -> bool:
+        '''Set the long name of port, None removing it, as set_port_metadata()
+        sets its fields and with its checks: the generation goes up and, as
+        controller, every unit is sent the port's metadata. The installer's
+        fields are kept. True when it was taken and every frame it sends was
+        written.
+
+        Refused while this client follows another unit as its controller, and
+        for a name other than 16 to 32 bytes a value takes.'''
+        if self._follows_another:
+            _LOGGER.warning("not setting a long name: a mesh member's port metadata is set on its controller")
+            return False
+        try:
+            self._metadata.set_long_name(self.uid, self._controls_mesh, port, name, time.time())
+        except MetadataRefused as e:
+            _LOGGER.warning(f"not setting a long name: {e}")
+            return False
+        return self._send_metadata()
+
+    def port_name_reported(self, port:MeshPort, reported:str) -> bool:
+        '''Take the name the owner of port reported for its bay, by a rename or a
+        bay's status: the long name is dropped, as set_port_long_name() drops
+        it, when reported is not it or its first 15 bytes (port_name_matches()).
+        Whether it was dropped.
+
+        The controller's rule; nothing while this client follows another unit
+        as its controller.'''
+        if self._follows_another:
+            return False
+        if not self._metadata.name_reported(self.uid, self._controls_mesh, port, reported, time.time()):
+            return False
+        self._send_metadata()
+        return True
+
+    def set_own_port_long_name(self, port:MeshPort, name:str|None) -> bool:
+        '''Set the long name this client's own port took, None when its name is
+        15 bytes or fewer. As a member this client sends it to its controller,
+        a metadata frame of the port holding only the long name, at most every
+        10 s until the controller's metadata for the port carries it. A member
+        never removes a long name: the controller drops it once the bay reports
+        another name.
+
+        Refused, returning False, for a port of another unit and for a name
+        other than 16 to 32 bytes a value takes.'''
+        if (port.unit != self.uid):
+            _LOGGER.warning("not setting an own long name: a port of another unit")
+            return False
+        if (name is not None) and not valid_long_name(name):
+            _LOGGER.warning(f"not setting an own long name: {LONG_NAME}")
+            return False
+        self._metadata.set_own_long_name(port, name)
+        return True
 
     async def request_port_metadata(self, holder:DeviceBase, port:MeshPort) -> bool:
         '''Ask holder for the metadata of port. True when it was written. Every
@@ -1468,8 +1549,11 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
         keeper = self._metadata
         changes, keeper.changes = keeper.changes, []
         generations, keeper.generations = keeper.generations, []
+        long_names, keeper.long_names = keeper.long_names, []
         for source, metadata in changes:
             self.callbacks.on_port_metadata_changed(source, metadata)
+        for source, port, name in long_names:
+            self.callbacks.on_port_long_name_changed(source, port, name)
         for source, generation in generations:
             self.callbacks.on_port_metadata_generation_changed(source, generation)
         outbox, keeper.outbox = keeper.outbox, []
@@ -2293,13 +2377,13 @@ class Remote(DeviceRegistry, ConnectionCallbacks):
         this client keeps, which judges each by its sender, then report and
         send what that queued.'''
         keeper, sender, now = self._metadata, dev.remote_id, frame.timestamp
+        def is_member(uid:MxrDeviceUid) -> bool:
+            d = self.remotes.get(uid)
+            return (d is not None) and (d.mesh_master_uid == self.uid)
         if (frame.kind == KIND_METADATA) and (frame.port is not None):
-            keeper.on_metadata(sender, self.uid, self._mesh_controller, frame.port, frame.total, frame.crc,
+            keeper.on_metadata(sender, self.uid, self._mesh_controller, is_member, frame.port, frame.total, frame.crc,
                                frame.chunk, now)
         elif (frame.kind == KIND_METADATA_INDEX):
-            def is_member(uid:MxrDeviceUid) -> bool:
-                d = self.remotes.get(uid)
-                return (d is not None) and (d.mesh_master_uid == self.uid)
             keeper.on_index(sender, self.uid, self._mesh_controller, is_member, frame.offset, frame.total, frame.crc,
                             frame.chunk, now)
         elif (frame.kind == KIND_METADATA_REQUEST) and (frame.port is not None):

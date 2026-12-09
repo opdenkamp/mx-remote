@@ -970,6 +970,25 @@ this client follows another unit. A key is 1 to 31 characters of `A-Z`,
 `a-z`, `0-9`, `_` and `-`; a value 1 to 255 bytes without control characters,
 `"` or `\`; at most 16 fields and 1024 bytes as carried.
 
+A key starting with `_` is the system's: `port_metadata()` and
+`on_port_metadata_changed()` leave it out, `set_port_metadata()` refuses one
+and keeps the port's own. `_name` holds a bay's long name, of 16 to 32 bytes,
+where every other frame carries its first 15:
+
+```python
+mx.port_long_name(port)                 # its _name, None when it holds none
+mx.bay_name(port, bay.bay_name)         # the long name when the reported one is its head
+await mx.set_port_long_name(port, 'Living Room Projector')   # as controller
+mx.port_name_reported(port, reported)   # as controller: drop it once the bay reports another
+mx.set_own_port_long_name(MeshPort.output_of(mx.uid), name)  # as a member, for its own port
+```
+
+The controller takes `_name` from the member whose port it is, and drops it
+once that member reports a name that is neither it nor its first 15 bytes. A
+member sends its own port's long name to its controller every 10 s until the
+controller's copy carries it. A change arrives at
+`on_port_long_name_changed(source, port, name)`.
+
 ### Dedicated controllers
 
 A mesh controller without bays of its own, such as a router, marks itself as

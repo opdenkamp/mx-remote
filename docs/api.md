@@ -481,6 +481,16 @@ and the numbering of a controller's bays.
 .. autodata:: mx_remote.proto.Constants.PORT_METADATA_KEY_MAX
 
 .. autodata:: mx_remote.proto.Constants.PORT_METADATA_VALUE_MAX
+
+.. autodata:: mx_remote.proto.Constants.PORT_LONG_NAME_KEY
+
+.. autodata:: mx_remote.proto.Constants.PORT_LONG_NAME_MIN
+
+.. autodata:: mx_remote.proto.Constants.PORT_LONG_NAME_MAX
+
+.. autodata:: mx_remote.proto.Constants.BAY_NAME_WIRE_MAX
+
+.. autofunction:: mx_remote.port_name_matches
 ```
 
 ## Dedicated controllers

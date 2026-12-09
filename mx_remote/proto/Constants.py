@@ -1473,6 +1473,23 @@ PORT_METADATA_KEY_MAX = 31
 PORT_METADATA_VALUE_MAX = 255
 """The longest value of a port's metadata, in bytes of UTF-8."""
 
+PORT_LONG_NAME_KEY = '_name'
+"""The port metadata key holding a bay's long name.
+
+A key starting with _ is the system's: Remote.port_metadata() does not show
+one and Remote.set_port_metadata() neither sets nor drops one."""
+
+BAY_NAME_WIRE_MAX = 15
+"""The longest bay name the mesh's other frames carry, in bytes: a rename and a
+bay's status keep a longer one's first this many."""
+
+PORT_LONG_NAME_MIN = BAY_NAME_WIRE_MAX + 1
+"""The shortest long name, in bytes: a name of up to BAY_NAME_WIRE_MAX is
+carried whole by every frame."""
+
+PORT_LONG_NAME_MAX = 32
+"""The longest long name, in bytes."""
+
 MESH_TOKEN_PROTOCOL = 0x35
 '''The protocol version from which a unit holds a membership token: it reads
 one on a register or promotion and reports it in its membership reports.

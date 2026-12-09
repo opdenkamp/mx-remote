@@ -29,10 +29,13 @@ class Seen(mx_remote.MxrCallbacks):
     def __init__(self):
         self.changed = []
         self.generations = []
+        self.long_names = []
     def on_port_metadata_changed(self, source, metadata):
         self.changed.append((source, metadata))
     def on_port_metadata_generation_changed(self, source, generation):
         self.generations.append((source, generation))
+    def on_port_long_name_changed(self, source, port, name):
+        self.long_names.append((source, port, name))
 
 def client():
     seen = Seen()
@@ -325,5 +328,131 @@ for bad in (PortMetadataStore(1, (PortMetadata(port_a, PS4), PortMetadata(port_a
 mx.set_mesh_controller(MxrDeviceUid(OURS))
 assert mx.restore_port_metadata(held) is True and mx._metadata.index_due <= time.time() + 1
 print('restore     : replaces what is held, a port listed twice refused')
+
+# ============================================================== long names
+LONG = 'Living Room Projector'
+TV = (F('device_type', 'TV'),)
+TV_BODY = body(('device_type', 'TV'))
+
+def long_body(name):
+    return body(('_name', name))
+
+def controller_of(member_uid):
+    mx, seen = client()
+    hello(mx, member_uid)
+    reports(mx, member_uid, OURS)
+    mx.set_mesh_controller(MxrDeviceUid(OURS))
+    return mx, seen
+
+assert mx_remote.port_name_matches(LONG, LONG) and mx_remote.port_name_matches('Living Room Pro', LONG)
+assert not mx_remote.port_name_matches('Living Room Pr', LONG), '14 bytes'
+assert not mx_remote.port_name_matches('Living Room PrX', LONG) and not mx_remote.port_name_matches('', LONG)
+assert not mx_remote.port_name_matches('Short', 'Short name'), 'the head of a long name is 15 bytes'
+
+# A system key is neither shown nor set, and survives a set.
+mx, seen = controller_of(M)
+port = MeshPort.input_of(U(0x40))
+assert call(mx.set_port_metadata(port, [F('_x', 'y')])) is False
+assert call(mx.set_port_long_name(port, LONG)) is True
+assert mx.port_metadata(port) is None, 'only the system\'s field'
+assert mx.port_long_name(port) == LONG
+assert call(mx.set_port_metadata(port, TV)) is True
+assert mx.port_metadata(port) == TV and mx.port_long_name(port) == LONG, 'kept by a set'
+assert call(mx.set_port_metadata(port, [])) is True
+assert mx.port_metadata(port) is None and mx.port_long_name(port) == LONG, 'removing the installer\'s fields'
+assert mx.port_metadata_store().ports[0].fields == (F('_name', LONG),), 'the store keeps it'
+assert all(not f.key.startswith('_') for _, m in seen.changed for f in m.fields)
+assert seen.long_names == [(MxrDeviceUid(OURS), port, LONG)]
+for bad in ('Fifteen bytes!!', 'x' * 33, 'a"' * 8):
+    assert call(mx.set_port_long_name(port, bad)) is False, bad
+print('system key  : _name neither shown nor set by the installer\'s API, and kept by it')
+
+# A member reports a received long name apart from the installer's fields.
+mx, seen = client()
+hello(mx, C)
+mx.set_mesh_controller(U(0x31))
+port = MeshPort.input_of(U(0x33))
+rx(mx, C, metadata(uid(0x33), True, TV_BODY + long_body(LONG)))
+assert seen.changed == [(U(0x31), PortMetadata(port, TV))]
+assert seen.long_names == [(U(0x31), port, LONG)]
+rx(mx, C, metadata(uid(0x33), True, TV_BODY))
+assert len(seen.changed) == 1, 'only the long name went'
+assert seen.long_names[1:] == [(U(0x31), port, None)]
+assert mx.bay_name(port, 'Living Room Pro') == 'Living Room Pro', 'none held'
+rx(mx, C, metadata(uid(0x33), True, long_body(LONG)))
+assert mx.bay_name(port, 'Living Room Pro') == LONG and mx.bay_name(port, 'Other') == 'Other'
+print('member      : a long name reported apart from the installer\'s fields')
+
+# The controller takes a member's long name of its own port only.
+mx, seen = controller_of(M)
+own, other = MeshPort.input_of(U(0x32)), MeshPort.input_of(U(0x40))
+hello(mx, uid(0x55))
+mx.sent.clear()
+rx(mx, M, metadata(uid(0x40), True, long_body(LONG)))
+rx(mx, M, metadata(uid(0x32), True, long_body('Fifteen bytes!!')))
+rx(mx, M, metadata(uid(0x32), True, long_body('x' * 33)))
+rx(mx, uid(0x55), metadata(uid(0x55), True, long_body(LONG)))
+assert mx.port_metadata_store().ports == () and sent(mx) == [], 'another\'s port, a non-member, too short or long'
+generation = mx.port_metadata_store().generation
+rx(mx, M, metadata(uid(0x32), True, TV_BODY + long_body(LONG)))
+assert mx.port_long_name(own) == LONG and mx.port_metadata(own) is None, 'only the long name, the rest ignored'
+assert mx.port_metadata_store().generation == generation + 1
+assert sent(mx) == [(metadata(uid(0x32), True, long_body(LONG), pad=0), None)], sent(mx)
+print('controller  : takes a member\'s long name of its own port, and nothing else from it')
+
+# Within an index pull from a member its metadata is taken whole.
+mx, seen = controller_of(M)
+whole = TV_BODY + long_body(LONG)
+rx(mx, M, index(M, 1, [entry(uid(0x32), True, crc32(whole))]))
+rx(mx, M, metadata(uid(0x32), True, whole))
+assert mx.port_metadata(own) == TV and mx.port_long_name(own) == LONG
+print('pulled      : a member\'s metadata within its index pull taken whole')
+
+# The controller drops a long name once the bay reports another.
+mx, seen = controller_of(M)
+assert call(mx.set_port_long_name(own, LONG)) is True
+for kept in (LONG, LONG[:15]):
+    assert mx.port_name_reported(own, kept) is False, kept
+assert mx.port_long_name(own) == LONG
+mx.sent.clear()
+generation = mx.port_metadata_store().generation
+assert mx.port_name_reported(own, LONG[:14]) is True
+assert mx.port_long_name(own) is None and mx.port_metadata_store().generation == generation + 1
+assert sent(mx) == [(metadata(uid(0x32), True, b'', pad=0), None)], sent(mx)
+assert mx.port_name_reported(own, 'Other') is False, 'nothing left to drop'
+print('dropped     : once the bay reports a name that is not the long one')
+
+# A member sends its own long name every 10 s until the controller has it.
+mx, seen = client()
+hello(mx, C)
+mx.set_mesh_controller(U(0x31))
+mine = MeshPort.output_of(MxrDeviceUid(OURS))
+assert mx.set_own_port_long_name(MeshPort.output_of(U(0x40)), LONG) is False, 'a port of another unit'
+assert mx.set_own_port_long_name(mine, 'Fifteen bytes!!') is False
+assert mx.set_own_port_long_name(mine, LONG) is True
+keeper, start = mx._metadata, 1000.0
+push = [(metadata(OURS, False, long_body(LONG), pad=0), U(0x31))]
+mx.sent.clear(); keeper.check_long_name_push(mx.uid, mx._mesh_controller, start); mx._send_metadata()
+assert sent(mx) == push, sent(mx)
+mx.sent.clear(); keeper.check_long_name_push(mx.uid, mx._mesh_controller, start + 9.9); mx._send_metadata()
+assert sent(mx) == []
+keeper.check_long_name_push(mx.uid, mx._mesh_controller, start + 10); mx._send_metadata()
+assert sent(mx) == push
+rx(mx, C, metadata(OURS, False, TV_BODY + long_body(LONG)))
+mx.sent.clear(); keeper.check_long_name_push(mx.uid, mx._mesh_controller, start + 30); mx._send_metadata()
+assert sent(mx) == [], 'the controller carries it'
+mx.set_own_port_long_name(mine, 'Another long bay name')
+mx.set_mesh_controller(None)
+keeper.check_long_name_push(mx.uid, mx._mesh_controller, start + 60); mx._send_metadata()
+assert sent(mx) == [], 'in no mesh'
+print('own name    : pushed to the controller every 10 s until it carries it')
+
+# A new long name keeps the place of the old.
+mx, seen = controller_of(M)
+port = MeshPort.input_of(U(0x40))
+assert mx.restore_port_metadata(PortMetadataStore(1, (PortMetadata(port, (F('_name', LONG), F('device_type', 'TV'))),)))
+assert call(mx.set_port_long_name(port, 'Another long bay name')) is True
+assert mx.port_metadata_store().ports[0].fields == (F('_name', 'Another long bay name'), F('device_type', 'TV'))
+print('place       : a new long name takes the place of the old')
 
 print('ALL OK')

@@ -3117,6 +3117,16 @@ class MeshPort:
         """The output of unit."""
         return cls(MxrDeviceUid(unit), False)
 
+def port_name_matches(reported:str, long:str) -> bool:
+    """Whether reported, a bay name as a frame carried it, is the bay's long name
+    long: equal to it, or exactly its first BAY_NAME_WIRE_MAX bytes."""
+    head = long.encode('utf-8')[:BAY_NAME_WIRE_MAX]
+    return (reported == long) or ((len(head) == BAY_NAME_WIRE_MAX) and (head == reported.encode('utf-8')))
+
+def reserved_metadata_key(key:str) -> bool:
+    """Whether key is a system key, which an installer neither sees nor sets."""
+    return key.startswith('_')
+
 @dataclass(frozen=True)
 class PortMetadataField:
     """One field an installer recorded about the device on a port, such as
@@ -5283,7 +5293,14 @@ class MxrCallbacks:
         ''' called when the port metadata this client holds changed: 'source'
         sent it, or an index from 'source' dropped a port it no longer names,
         or this client set it itself, when 'source' is its own uid. No fields
-        means the port's was removed. Remote.port_metadata() also reads it. '''
+        means the port's was removed. Remote.port_metadata() also reads it;
+        neither carries a key starting with _, the system's. '''
+        pass
+
+    def on_port_long_name_changed(self, source:MxrDeviceUid, port:MeshPort, name:str|None) -> None:
+        ''' called when the long name of 'port' this client holds changed,
+        None when it was removed: 'source' as for on_port_metadata_changed().
+        Remote.port_long_name() also reads it. '''
         pass
 
     def on_port_metadata_generation_changed(self, source:MxrDeviceUid, generation:int) -> None:

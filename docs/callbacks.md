@@ -75,6 +75,7 @@ Available callback methods:
 | `on_third_party_message` | another application sent a message under its vendor id |
 | `on_mesh_operation` | a device sent a mesh operation other than a membership or controller report |
 | `on_port_metadata_changed` | the port metadata this client holds changed |
+| `on_port_long_name_changed` | the long name of a port this client holds changed |
 | `on_port_metadata_generation_changed` | the generation of that port metadata changed |
 
 You can also register per-device and per-bay callbacks:
