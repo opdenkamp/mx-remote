@@ -244,6 +244,18 @@ assert call(member.get_by_portnum(1).link_bay(zone)) is True, 'a member that is 
 command()
 print('bay links   : both ends named, from 0x38 on any device, refused where the report cannot carry them')
 
+# A link record shows on its bay as reported, also when it names a device
+# outside the mesh, until a record naming no far end clears it.
+def link_rec(port, serial, bay_name):
+    return bytes([port, 0]) + name(serial) + name(bay_name) + struct.pack('<I', 1)
+rx(uid(0x40), 0x03, link_rec(3, 'P8SN1271208', 'Output 1'))
+assert out3.linked_bay is None, 'no device has that serial'
+assert out3.link_configured, 'an unresolved link was hidden'
+assert (out3.link.serial, out3.link.linked_bay_name) == ('P8SN1271208', 'Output 1')
+rx(uid(0x40), 0x03, link_rec(3, '', 'Output 1'))
+assert not out3.link_configured, 'a record without a serial names no far end'
+print('link record : shown as reported, resolved or not')
+
 # The firmware's vectors: mxr_unit_command then mxr_unit_link.
 from mx_remote.proto.FrameUnitCommand import FrameUnitCommand
 source = hello_as(bytes(range(0x10, 0x20)), 0x38, 'SRC')
