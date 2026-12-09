@@ -419,6 +419,8 @@ PREVIEW_PLAINTEXT = bytes((i * 7 + 3) & 0xFF for i in range(37))
 cipher = PreviewCipher(content_key(run(0x00, 32)), PREVIEW)
 assert cipher.decrypt(0x1234, PREVIEW_CIPHERTEXT) == PREVIEW_PLAINTEXT
 # A counter that wraps stays within its 8 bytes rather than carrying into the IV.
+# This pins the reading of the formula, (counter + n) as u64; no unit has been
+# seen to wrap, so the firmware's own behaviour there is unconfirmed.
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.cmac import CMAC
 mac = CMAC(algorithms.AES(content_key(run(0x00, 32))))
