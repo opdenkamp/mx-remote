@@ -2772,8 +2772,9 @@ class OneIPPrivacyStream:
     description attributes.
 
     A receiver needs these to decrypt the stream. The key itself never travels:
-    every unit of a mesh holds the same one. This library holds no key and
-    decrypts nothing.
+    every unit of a mesh holds the same one. With frame authentication,
+    Remote.auth_preview_cipher() decrypts a unit's live preview under the mesh
+    key this client holds; nothing else is decrypted here.
     """
     group: str = '0.0.0.0'
     """The stream's destination address."""
@@ -2813,9 +2814,15 @@ class OneIPPrivacy:
     audio: OneIPPrivacyStream
     anc: OneIPPrivacyStream
     """The ancillary data stream."""
+    preview: OneIPPrivacyStream|None = None
+    """The output's live preview, None from a unit whose video processor
+    cannot encrypt it, which reports no entry for it. The entry is as reported:
+    one whose on is unset says the preview is in the clear or not sent at all,
+    and its other fields may be zero."""
 
     def __str__(self) -> str:
-        return f"video {self.video}, audio {self.audio}, anc {self.anc}"
+        preview = f", preview {self.preview}" if (self.preview is not None) else ""
+        return f"video {self.video}, audio {self.audio}, anc {self.anc}{preview}"
 
 @dataclass(frozen=True)
 class ThirdPartyVendor:

@@ -881,4 +881,48 @@ def a_mesh_login_is_under_the_units_pair_key():
     except ValueError:
         pass
 
+def privacy_report(unit, preview):
+    """A privacy report from unit with three streams in the clear, then
+    preview as its fourth entry."""
+    entry = bytes([239, 1, 2, 3]) + struct.pack('<H', preview.port) + bytes([preview.version, 0, int(preview.on)])
+    entry += bytes([preview.full_id, preview.short_id]) + preview.iv + preview.key_generator + preview.key_id
+    entry += struct.pack('<I', preview.key_version) + bytes(1)
+    frame = bytearray(create_mxr_frame(unit, 0x54, unit + bytes([0, 4, 0, 0]) + bytes(3 * 48) + entry))
+    frame[2] = 0x30
+    return bytes(frame)
+
+@case
+def a_preview_decrypts_under_the_mesh_key_it_names():
+    """A preview decrypts under the held mesh key whose content key id the
+    unit names, current or next, and under no other."""
+    from dataclasses import replace
+    from mx_remote import OneIPPrivacyStream
+    ctrl = Unit(10)
+    unit = Unit(31)
+    ctrl.knows(unit)
+    mesh, other = bytes(range(32)), bytes([0x77]) * 32
+    preview = OneIPPrivacyStream(group='239.1.2.3', port=50024, version=1, on=True, full_id=5, short_id=6,
+                                 iv=bytes(range(0xA0, 0xA8)), key_generator=bytes(range(0x10, 0x20)),
+                                 key_id=bytes.fromhex('7b40dda54fa16809'), key_version=0x01020304)
+    ciphertext = bytes.fromhex('a88d8d6d6bd1e5d569b5ce89b8dd12144f166378af5ff40827d00b2434686ee181432e01b9')
+    plaintext = bytes((i * 7 + 3) & 0xFF for i in range(37))
+    def hold(current, next=None):
+        ctrl.remote.auth_set_key_controller(KeyControllerState((2, current), AuthMode.SIGNING, [],
+                                                               next=(3, next) if (next is not None) else None))
+    def decrypts():
+        cipher = ctrl.remote.auth_preview_cipher(unit.uid)
+        return (cipher is not None) and (cipher.decrypt(0x1234, ciphertext) == plaintext)
+
+    hold(mesh)
+    assert ctrl.remote.auth_preview_cipher(unit.uid) is None, 'before the unit reported'
+    ctrl.feed(privacy_report(unit.raw, preview))
+    assert decrypts(), 'under the current epoch'
+    hold(other, mesh)
+    assert decrypts(), 'under the next epoch'
+    hold(other)
+    assert ctrl.remote.auth_preview_cipher(unit.uid) is None, 'no held key matches'
+    hold(mesh)
+    ctrl.feed(privacy_report(unit.raw, replace(preview, on=False)))
+    assert ctrl.remote.auth_preview_cipher(unit.uid) is None, 'a preview in the clear'
+
 print(f'ALL OK ({cases} cases)')

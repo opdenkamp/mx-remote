@@ -19,7 +19,8 @@ from ..Uid import MxrDeviceUid
 # Every frame opens with a uid, the frame type at 16, the count of streams that
 # follow at 17 and two reserved bytes.
 #
-# A report follows with its streams, video, audio and ancillary data first, each
+# A report follows with its streams, video, audio and ancillary data first, then
+# the output's live preview from a unit whose video processor can encrypt it, each
 # PRIVACY_STREAM_SIZE bytes: the IPv4 group at 0, u16 port at 4, the version at
 # 6, a reserved byte, then whether it is encrypted at 8, the two header extension
 # ids at 9 and 10, the 8-byte IV at 11, the 16-byte key generator at 19, the
@@ -27,6 +28,8 @@ from ..Uid import MxrDeviceUid
 PRIVACY_HEADER_SIZE = 20
 PRIVACY_STREAM_SIZE = 48
 PRIVACY_STREAMS = 3
+PRIVACY_PREVIEW = 3
+'''The index of the live preview's entry, after the three streams.'''
 
 PRIVACY_REPORT = 0
 '''A source unit's report.'''
@@ -61,13 +64,17 @@ class FrameV2IPPrivacy(FrameBase):
     @cached_property
     def privacy(self) -> OneIPPrivacy|None:
         '''What the unit reports, None for a request and for a report missing
-        any of the three streams.'''
+        any of the three streams. The preview is read only from an entry the
+        count includes.'''
         p = self.payload or b''
         if (self.kind != PRIVACY_REPORT) or (p[17] < PRIVACY_STREAMS) \
                 or (len(p) < PRIVACY_HEADER_SIZE + PRIVACY_STREAMS * PRIVACY_STREAM_SIZE):
             return None
         at = lambda i: _stream(p[PRIVACY_HEADER_SIZE + i * PRIVACY_STREAM_SIZE:])
-        return OneIPPrivacy(video=at(0), audio=at(1), anc=at(2))
+        preview = None
+        if (p[17] > PRIVACY_PREVIEW) and (len(p) >= PRIVACY_HEADER_SIZE + (PRIVACY_PREVIEW + 1) * PRIVACY_STREAM_SIZE):
+            preview = at(PRIVACY_PREVIEW)
+        return OneIPPrivacy(video=at(0), audio=at(1), anc=at(2), preview=preview)
 
     @override
     def process(self) -> None:

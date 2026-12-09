@@ -400,4 +400,59 @@ except ValueError:
     pass
 print('mesh login  : the login key and both proofs')
 
+# The content key and its id, from Python's hmac.
+from mx_remote import OneIPPrivacyStream
+from mx_remote.auth.crypto import content_key, content_key_id
+from mx_remote.auth.preview import PreviewCipher
+assert content_key(run(0x00, 32)) == unhex('190ecb24055b159a6db989ab8f411770')
+assert content_key_id(run(0x00, 32)) == unhex('7b40dda54fa16809')
+
+# The preview stream an entry with key generator 10..1f, key version
+# 0x01020304, IV a0..a7 and full id 5 names; 37 bytes (i * 7 + 3) & 0xff under
+# it at counter 0x1234, from OpenSSL: its CMAC gives the stream key, and its
+# AES-128-CTR with IV iv || counter the ciphertext.
+PREVIEW = OneIPPrivacyStream(group='239.1.2.3', port=50024, version=1, on=True, full_id=5, short_id=6,
+                             iv=run(0xA0, 8), key_generator=run(0x10, 16), key_id=unhex('7b40dda54fa16809'),
+                             key_version=0x01020304)
+PREVIEW_CIPHERTEXT = unhex('a88d8d6d6bd1e5d569b5ce89b8dd12144f166378af5ff40827d00b2434686ee181432e01b9')
+PREVIEW_PLAINTEXT = bytes((i * 7 + 3) & 0xFF for i in range(37))
+cipher = PreviewCipher(content_key(run(0x00, 32)), PREVIEW)
+assert cipher.decrypt(0x1234, PREVIEW_CIPHERTEXT) == PREVIEW_PLAINTEXT
+# A counter that wraps stays within its 8 bytes rather than carrying into the IV.
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.cmac import CMAC
+mac = CMAC(algorithms.AES(content_key(run(0x00, 32))))
+mac.update(bytes([0xAB]) + run(0x10, 16) + bytes([1, 2, 3, 4]))
+ecb = Cipher(algorithms.AES(mac.finalize()), modes.ECB()).encryptor()
+wrapped = ecb.update(run(0xA0, 8) + bytes(8)) + ecb.finalize()
+assert cipher.decrypt(0xFFFFFFFFFFFFFFFF, bytes(32))[16:] == wrapped, 'the counter carried into the IV'
+print('preview     : the content key, its id and a scan')
+
+# An RTP packet: CSRC count 1, padding of 3, and a one-byte extension of a
+# padding byte, an element under another id, then the full IV counter.
+packet = bytes([0x80 | 0x20 | 0x10 | 1, 26]) + run(0x30, 10) + bytes([9, 9, 9, 9]) + bytes([0xBE, 0xDE, 0, 5])
+packet += bytes([0x00, 0x31, 0xEE, 0xEE]) + bytes([0x5E]) + bytes([0xCC]) * 7 + (0x1234).to_bytes(8, 'big')
+header_len = len(packet)
+packet += bytes([1, 2, 3, 4, 0, 80, 60, 40]) + PREVIEW_CIPHERTEXT + bytes([0, 0, 3])
+clear = cipher.decrypt_packet(packet)
+assert clear is not None
+assert clear[:header_len + 8] == packet[:header_len + 8], 'the headers'
+assert clear[header_len + 8:-3] == PREVIEW_PLAINTEXT
+assert clear[-3:] == bytes([0, 0, 3]), 'the padding'
+from dataclasses import replace
+assert PreviewCipher(content_key(run(0x00, 32)), replace(PREVIEW, full_id=3)).decrypt_packet(packet) is None, \
+    'id 3 holds no counter'
+for what, at, value in (('two-byte profile', header_len - 24, 0x10), ('no extension bit', 0, 0x80 | 0x20 | 1),
+                        ('version 1', 0, 0x40 | 0x20 | 0x10 | 1)):
+    bad = bytearray(packet)
+    bad[at] = value
+    assert cipher.decrypt_packet(bytes(bad)) is None, what
+ended = bytearray(packet)
+ended[header_len - 20:header_len] = bytes([0xF0, 0x00, 0x5E]) + bytes([0xCC]) * 7 + (0x1234).to_bytes(8, 'big') + bytes(2)
+assert cipher.decrypt_packet(bytes(ended)) is None, 'a counter after id 15, which ends the elements'
+assert cipher.decrypt_packet(packet[:header_len - 3]) is None, 'cut short'
+assert cipher.decrypt_packet(packet[:-1] + bytes([48])) is None, 'padding that reaches into the JPEG header'
+assert cipher.full_id == 5 and repr(cipher).startswith('PreviewCipher(full_id=5')
+print('preview rtp : only the scan decrypts, under the full IV counter')
+
 print('ALL OK')

@@ -631,7 +631,7 @@ refuse is refused before it is sent, as is a device that is not a OneIP output.
 A source unit from protocol 0x30 encrypts its video, audio and ancillary
 streams, and reports what a receiver needs to decrypt them whenever that
 changes and at least once a minute. The key itself never travels: every unit of
-a mesh holds the same one, and this library holds none.
+a mesh holds the same one.
 
 ```python
 await source.request_oneip_privacy()    # report now
@@ -647,6 +647,24 @@ unit reports again.
 
 A request to a unit that is not a source, or that is below protocol 0x30, is
 refused before it is sent.
+
+#### Live preview
+
+A unit whose video processor can encrypt its output's live preview reports it
+as a fourth entry, `oneip_privacy.preview`. A client running frame
+authentication decrypts that preview under the mesh key it holds:
+
+```python
+cipher = mx.auth_preview_cipher(unit.remote_id)   # None until it can decrypt
+if cipher is not None:
+    jpeg_packet = cipher.decrypt_packet(rtp_packet)   # None for a packet it cannot read
+```
+
+The cipher holds only that preview's stream key, never the mesh key. Build a
+new one when the unit's `oneip_privacy` changes: a restart or a rekey changes
+the key. `auth_preview_cipher` returns None until the unit has reported its
+preview, for a preview sent in the clear, and when neither the current nor the
+next mesh key held matches the one the unit names.
 
 ### Every device at once
 

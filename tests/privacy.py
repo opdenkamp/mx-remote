@@ -90,6 +90,23 @@ rx(uid(0x12), 0x54, report(uid(0x12), count=4))
 assert other.oneip_privacy is not None and other.oneip_privacy.anc == expected(3), 'a longer report was dropped'
 print('whole       : only a report of all three streams is kept')
 
+# A fourth entry is the output's live preview; a report of three carries none,
+# and an entry beyond the count is not read.
+prev = hello(uid(0x15), 0x30, DeviceFeature.ONEIP_SOURCE)
+rx(uid(0x15), 0x54, report(uid(0x15), count=4))
+assert prev.oneip_privacy.preview == expected(4), prev.oneip_privacy
+seen = []
+prev.register_callback(seen.append)
+rx(uid(0x15), 0x54, report(uid(0x15)))
+assert prev.oneip_privacy.preview is None, 'a report of three'
+assert seen, 'a preview that went away was not announced'
+prev.unregister_callback(seen.append)
+four = report(uid(0x15), count=4)
+rx(uid(0x15), 0x54, four)
+rx(uid(0x15), 0x54, four[:17] + bytes([3]) + four[18:])
+assert prev.oneip_privacy.preview is None, 'an entry beyond the count'
+print('preview     : a fourth entry, read only when counted')
+
 # ------------------------------------------------------------------- asking
 sent.clear()
 assert call(src.request_oneip_privacy()) is True
@@ -118,7 +135,7 @@ for what, features, silence in (('went offline', plain, 120),
                                 ('flipped its reboot toggle', plain | DeviceFeature.BOOT_BIT, 0),
                                 ('announced a reboot', plain | DeviceFeature.STATUS_REBOOTING, 0)):
     dev = hello(uid(0x20), 0x30, plain)
-    rx(uid(0x20), 0x54, report(uid(0x20)))
+    rx(uid(0x20), 0x54, report(uid(0x20), count=4))
     hello(uid(0x20), 0x30, plain)
     assert dev.oneip_privacy is not None, f'a plain hello dropped it ({what})'
     seen = []

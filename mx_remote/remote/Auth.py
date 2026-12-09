@@ -23,6 +23,8 @@ if TYPE_CHECKING:
     from ..auth.claim import ClaimCode, PairFlags, PairKey, PairingCode, PasswordSalt
     from ..auth.engine import CarryFrame, Engine, MoveGrant, Outbound
     from ..auth.login import MeshLogin
+    from ..auth.preview import PreviewCipher
+    from ..Interface import DeviceBase
     from ..auth.store import AuthMode, AuthStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -173,6 +175,7 @@ class RemoteAuth:
     def _send_auth(self, payload:bytes, to:bytes) -> int: ...
     def _deliver_auth_events(self) -> None: ...
     def _auth_join_listed(self, uid:bytes) -> bool: ...
+    def get_by_uid(self, remote_id:MxrDeviceUid) -> 'DeviceBase|None': ...
 
     @property
     def auth(self) -> 'Engine|None':
@@ -373,6 +376,26 @@ class RemoteAuth:
         key out. ValueError for a low-order public key.'''
         from ..auth.login import MeshLogin
         return MeshLogin(self._pair_key_with(_uid(unit), unit_public, claimed))
+
+    def auth_preview_cipher(self, unit:MxrDeviceUid) -> 'PreviewCipher|None':
+        '''The cipher that decrypts unit's live preview, under whichever mesh
+        key this client holds that the unit's report names.
+
+        The unit names its key by the content key id of the mesh key it
+        encrypts under, so during a rekey either the current or the next epoch
+        may match. None until the unit has reported its preview, for a preview
+        sent in the clear, and when no held mesh key matches.'''
+        from ..auth.crypto import content_key, content_key_id
+        from ..auth.preview import PreviewCipher
+        engine = self._engine()
+        device = self.get_by_uid(MxrDeviceUid(unit))
+        privacy = device.oneip_privacy if (device is not None) else None
+        if (privacy is None) or ((stream := privacy.preview) is None) or not stream.on:
+            return None
+        for epoch in (engine.rec.current, engine.rec.next):
+            if (epoch is not None) and (content_key_id(epoch.key) == stream.key_id):
+                return PreviewCipher(content_key(epoch.key), stream)
+        return None
 
     def auth_send_pair(self, member:MxrDeviceUid) -> bool:
         '''Ask member for its public key (PAIR). A unit that pinned nothing

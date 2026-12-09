@@ -42,6 +42,8 @@ LABEL_CLAIM_CODE = b'P8 mx_remote claim code'
 LABEL_PAKE = b'P8 mx_remote pake'
 LABEL_PAKE_CONFIRM = b'P8 mx_remote pake confirm'
 LABEL_MOVE_GRANT = b'P8 mx_remote move grant'
+LABEL_CONTENT_KEY = b'P8 content key'
+LABEL_CONTENT_KEY_ID = b'P8 content key id'
 LABEL_LOGIN = b'P8 mx_remote login'
 LABEL_LOGIN_CONTROLLER = b'P8 ctrl'
 LABEL_LOGIN_UNIT = b'P8 unit'
@@ -61,6 +63,16 @@ def ct_eq(a:bytes, b:bytes) -> bool:
     '''Compare two byte strings in time independent of where they differ.
     Unequal lengths compare unequal.'''
     return _hmac.compare_digest(bytes(a), bytes(b))
+
+def content_key(mesh_key:bytes) -> bytes:
+    '''The content key a mesh key gives, which keys every unit's stream keys:
+    the first 16 bytes of HMAC(mesh key, "P8 content key").'''
+    return hmac(mesh_key, LABEL_CONTENT_KEY)[:16]
+
+def content_key_id(mesh_key:bytes) -> bytes:
+    '''The id a stream names its content key by: the first 8 bytes of
+    HMAC(mesh key, "P8 content key id").'''
+    return hmac(mesh_key, LABEL_CONTENT_KEY_ID)[:8]
 
 def login_key(pair_key:bytes) -> bytes:
     '''The login key a pair key gives for a unit's HTTP API:

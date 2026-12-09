@@ -590,6 +590,9 @@ payload is at most 1420 bytes.
 .. autoclass:: mx_remote.auth.login.MeshLogin
    :members:
 
+.. autoclass:: mx_remote.auth.preview.PreviewCipher
+   :members:
+
 .. autoclass:: mx_remote.auth.claim.PairFlags
    :members:
 
