@@ -26,6 +26,7 @@ from mx_remote.auth.engine import (JoinHeard, JoinRequested, KeyAcked, MoveRepli
 from mx_remote.auth.frame import Signed
 from mx_remote.auth.msg import AUTH_OPCODE, AUTH_PROTOCOL, AuthOp
 from mx_remote.auth.store import AuthMode, AuthStore
+from mx_remote.proto.Constants import DeviceFeature, Endpoints
 from mx_remote.proto.Factory import create_mxr_frame
 from mx_remote.proto.FrameMeshConfig import FrameMeshConfig, KIND_SET
 from mx_remote.remote.Auth import AuthNotConfigured, KeyControllerState
@@ -62,8 +63,10 @@ class Conn:
     is_dual = False
     def __init__(self):
         self.frames = []
+        self.sent_on = []
     def transmit(self, data, endpoints=None):
         self.frames.append(bytes(data))
+        self.sent_on.append(endpoints)
         return len(data)
     def take(self):
         frames, self.frames = self.frames, []
@@ -100,14 +103,16 @@ class Unit:
             self.remote.on_datagram_received(f, ADDR)
         return frames
 
-    def feed(self, datagram):
-        self.remote.on_datagram_received(datagram, ADDR)
+    def feed(self, datagram, path=None):
+        self.remote.on_datagram_received(datagram, ADDR, path)
 
-    def knows(self, other):
-        '''Know other from a hello announcing the version that pairs.'''
+    def knows(self, other, features=0):
+        '''Know other from a hello announcing the version that pairs, and the
+        status bits features.'''
         def name(s):
             return s.encode() + bytes(16 - len(s))
-        payload = struct.pack('<H', AUTH_PROTOCOL) + name('Unit') + name('P9SN12345678') + name('1.0') + bytes(4)
+        payload = struct.pack('<H', AUTH_PROTOCOL) + name('Unit') + name('P9SN12345678') + name('1.0') \
+            + struct.pack('<I', features)
         self.feed(create_mxr_frame(other.raw, 0x00, payload))
         # Hearing a new device asks it for its state; that is not under test.
         self.conn.take()
@@ -353,6 +358,35 @@ def pubkey(ctrl, member):
     events = ctrl.events.take()
     assert len(events) == 1 and isinstance(events[0], PubkeyReceived), events
     return events[0].flags, events[0].public
+
+@case
+def a_key_heard_on_both_endpoints_is_acked_once():
+    '''A KEY heard on both endpoints reaches the member's engine once: the
+    copy is dropped before it is handled, so it is acked once.'''
+    ctrl, member, mesh_key = admission()
+    code = member.remote.auth_claim_code()
+    _, public = pubkey(ctrl, member)
+    pair_key = ctrl.remote.auth_claimed_pair_key(member.uid, public, code)
+    key = ctrl.remote.auth_build_key(member.uid, public, pair_key, 1, mesh_key, AuthMode.SIGNING, True, 1)
+    ctrl.remote.auth_send(key)
+    frames = ctrl.conn.take()
+    for path in (Endpoints.MULTICAST, Endpoints.BROADCAST):
+        for f in frames:
+            member.feed(f, path)
+    acks = [op for op in auth_ops(member.conn.take()) if op == (AuthOp.KEY_ACK, True)]
+    assert len(acks) == 1, acks
+
+@case
+def an_auth_frame_to_a_multicast_fault_goes_both_ways():
+    '''A 0x5A frame to a unit whose hello reports a multicast fault goes by
+    both endpoints, as every frame for one unit alone does.'''
+    ctrl, member, _ = admission()
+    def sent_on():
+        ctrl.remote.auth_send(ctrl.remote.auth_build_move_request(member.uid, U(31)))
+        return ctrl.conn.sent_on[-1]
+    assert sent_on() == Endpoints.BROADCAST
+    ctrl.knows(member, int(DeviceFeature.STATUS_MCAST_FAULT))
+    assert sent_on() == Endpoints.BOTH
 
 def keyed(ctrl, member, public, mesh_key, pairing):
     '''A KEY under the pair key pairing gives, sent to member; whether it was

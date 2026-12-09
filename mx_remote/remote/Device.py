@@ -428,9 +428,12 @@ class Device(DeviceBase):
 		'''Whether a frame from this device arrived by broadcast within PATH_WINDOW.'''
 		return (self._heard_broadcast is not None) and ((now - self._heard_broadcast) < PATH_WINDOW)
 
-	def heard_path(self, now:float) -> Endpoints:
-		'''The endpoint this device is heard by, as a unit picks the one for a
-		frame meant for it alone: broadcast while it is broadcast-only.'''
+	def direct_endpoints(self, now:float) -> Endpoints:
+		'''The endpoints a frame meant for this device alone goes by, as a unit
+		picks them: both while its hello reports a multicast fault, otherwise
+		broadcast while it is broadcast-only and multicast once heard by it.'''
+		if (self.features is not None) and (DeviceFeature.STATUS_MCAST_FAULT in self.features):
+			return Endpoints.BOTH
 		return Endpoints.BROADCAST if self.broadcast_only(now) else Endpoints.MULTICAST
 
 	def check_online(self) -> None:

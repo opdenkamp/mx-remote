@@ -244,7 +244,14 @@ mx.process_frame(time.time(), hello(PEER, 'PG0003', protocol=0x2A), ADDR, M)
 mx._broadcast_needed = True
 assert call(dev.ping()) is True
 assert mx.conn.sent[-1][1] == M, 'a ping to a device heard by multicast'
-print('direct ok : a ping goes by the one endpoint its device is heard by')
+mx.process_frame(time.time(), hello(PEER, 'PG0004', DeviceFeature.MESH | DeviceFeature.STATUS_MCAST_FAULT,
+                                    protocol=0x2A), ADDR, M)
+assert call(dev.ping()) is True
+assert mx.conn.sent[-1][1] == BOTH, 'a ping to a device reporting a multicast fault'
+mx.process_frame(time.time(), hello(PEER, 'PG0005', protocol=0x2A), ADDR, M)
+assert call(dev.ping()) is True
+assert mx.conn.sent[-1][1] == M, 'the fault cleared'
+print('direct ok : a ping goes by the one endpoint its device is heard by, both on a fault')
 
 # --- a multicast fault is announced as soon as it appears
 mx = client()

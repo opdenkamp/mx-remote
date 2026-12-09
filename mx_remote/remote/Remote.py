@@ -937,8 +937,8 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
     def transmit(self, data: bytes, to:DeviceBase|None=None) -> int:
         '''Transmit a frame over the UDP connection. Returns bytes sent.
 
-        It leaves by the endpoints a unit picks: by the one to is heard by when
-        it is for that device alone, to both when it is for every unit at once,
+        It leaves by the endpoints a unit picks: by those
+        Device.direct_endpoints() names when it is for that device alone, to both when it is for every unit at once,
         and otherwise to the group, and to the broadcast address as well while
         some peer needs it. The hello goes to both at least every 30 s.
 
@@ -963,7 +963,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
     def _endpoints_for(self, data:bytes, to:DeviceBase|None, now:float) -> Endpoints:
         '''The endpoints a frame leaves by, as a unit picks them.'''
         if isinstance(to, Device):
-            return to.heard_path(now)
+            return to.direct_endpoints(now)
         opcode = int.from_bytes(data[20:22], 'little')
         if (opcode == 0x00):    # SYS_HELLO
             if (self._hello_on_broadcast is None) or ((now - self._hello_on_broadcast) >= _HELLO_BROADCAST) \
