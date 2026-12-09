@@ -21,7 +21,7 @@ from mx_remote.Interface import MeshOperationMessage, MeshSetting
 from mx_remote.auth import cpace, msg
 from mx_remote.auth.claim import ClaimCode, PairFlags, PairingCode, PairingKind, PairKey
 from mx_remote.auth.crypto import KeyPair, auth_key_id, pake_tag
-from mx_remote.auth.engine import (JoinHeard, JoinRequested, KeyAcked, MoveReplied, MoveRequested, PakeAgreed,
+from mx_remote.auth.engine import (CarryReceived, JoinHeard, JoinRequested, KeyAcked, MoveReplied, MoveRequested, PakeAgreed,
                                    PeerHeard, PubkeyReceived, SessionLearnt, WrongCode, Changed)
 from mx_remote.auth.frame import Signed
 from mx_remote.auth.msg import AUTH_OPCODE, AUTH_PROTOCOL, AuthOp
@@ -29,7 +29,7 @@ from mx_remote.auth.store import AuthMode, AuthStore
 from mx_remote.proto.Constants import DeviceFeature, Endpoints
 from mx_remote.proto.Factory import create_mxr_frame
 from mx_remote.proto.FrameMeshConfig import FrameMeshConfig, KIND_SET
-from mx_remote.remote.Auth import AuthNotConfigured, KeyControllerState
+from mx_remote.remote.Auth import AuthFrame, AuthNotConfigured, KeyControllerState
 
 ADDR = ('10.8.8.9', 8812)
 HEADER_LEN = 24
@@ -699,5 +699,52 @@ def a_client_without_auth_runs_none():
         assert False, 'refused'
     except AuthNotConfigured:
         pass
+
+def carry(sender, to, shape, entries, pair_key):
+    """One CARRY page from sender to to, locked under pair_key."""
+    page, pages, seq = shape
+    return AuthFrame(to.uid, seq, msg.paged(AuthOp.CARRY, sender.raw, to.raw, page, pages, seq,
+                                            [(e.byte_value if isinstance(e, MxrDeviceUid) else e, p) for e, p in entries],
+                                            bytes([0x5C]) * 24, pair_key))
+
+@case
+def a_carried_list_opens_under_the_movers_pair_key():
+    """A controller moving here with its units lists them in CARRY pages: each
+    well-formed page is reported locked, opens under the pair key the
+    controller was paired with, and is acked under this client's epoch."""
+    ctrl, mover, _ = admission()
+    mover.knows(ctrl)
+    code = mover.remote.auth_claim_code()
+    _, public = pubkey(ctrl, mover)
+    pair_key = ctrl.remote.auth_claimed_pair_key(mover.uid, public, code)
+    units = [(uid_n(n), bytes([n]) * 32) for n in (40, 41)]
+    def sent(frame):
+        mover.remote.auth_send(frame)
+        ctrl.hear(mover)
+        return [e for e in ctrl.events.take() if not isinstance(e, Changed)]
+    events = sent(carry(mover, ctrl, (1, 2, 2), units, pair_key.key))
+    assert len(events) == 1 and isinstance(events[0], CarryReceived) and events[0].peer == mover.uid, events
+    frame = events[0].frame
+    assert frame.seq == 2
+    opened = ctrl.remote.auth_open_carry(frame, public, pair_key)
+    assert (opened.page, opened.pages, opened.seq) == (1, 2, 2)
+    assert opened.entries == [(MxrDeviceUid(u), p) for u, p in units]
+    try:
+        ctrl.remote.auth_open_carry(frame, public, None)
+        assert False, 'opened under the unclaimed key'
+    except ValueError:
+        pass
+    ack = ctrl.remote.auth_build_key_ack(mover.uid, opened.seq)
+    assert ack.payload == msg.key_ack(mover.raw, 1, 2)
+    for misshaped in ((0, 2, 2), (2, 2, 3), (4, 5, 5), (0, 0, 1)):
+        assert sent(carry(mover, ctrl, misshaped, units, pair_key.key)) == [], misshaped
+    full = [(uid_n(100 + n), bytes([n]) * 32) for n in range(29)]
+    page = carry(mover, ctrl, (0, 1, 1), full, pair_key.key).payload
+    ctrl.feed(plain_datagram(mover.raw, page))
+    assert [e for e in ctrl.events.take() if not isinstance(e, Changed)] == []
+    for target in (uid_n(50), bytes(16)):
+        page = bytearray(carry(mover, ctrl, (0, 1, 1), units, pair_key.key).payload)
+        page[4:20] = target
+        assert sent(AuthFrame(ctrl.uid, 1, bytes(page))) == [], target
 
 print(f'ALL OK ({cases} cases)')

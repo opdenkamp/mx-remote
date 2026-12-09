@@ -232,6 +232,41 @@ class MoveReplied(AuthEvent):
     pass on to the unit before every PAKE for it
     (Remote.auth_build_move_grant()); None when it rejected.'''
 
+@dataclass(frozen=True)
+class CarryFrame:
+    '''One CARRY page as received, still locked (CarryReceived).'''
+    header: bytes = field(repr=False)
+    page: msg.LockedCarry
+
+    @property
+    def seq(self) -> int:
+        '''The page's seq, which its KEY_ACK names: the page number plus
+        one.'''
+        return self.page.seq
+
+    @property
+    def sender(self) -> bytes:
+        '''The controller that sent it.'''
+        return _sender_of(self.header)
+
+@dataclass(frozen=True)
+class CarryReceived(AuthEvent):
+    '''A controller of the keys this client paired, and gave its KEY, lists the
+    units it brings along: one CARRY page, sent until acked. Nothing is
+    checked but its shape: open it under the pair key with the sender
+    (Remote.auth_open_carry()), then ack its seq
+    (Remote.auth_build_key_ack()), every copy alike.'''
+    peer: bytes
+    '''The controller moving to this one.'''
+    frame: CarryFrame
+    '''The page, still locked.'''
+
+def _carry_shaped(p:msg.LockedCarry) -> bool:
+    '''A CARRY page within its batch: at most CARRY_PAGES_MAX pages, each
+    carrying seq page + 1, and a page's share of the list.'''
+    return (p.page < p.pages) and (p.pages <= msg.CARRY_PAGES_MAX) and (p.seq == p.page + 1) \
+        and (p.count <= MEMBERS_PER_PAGE)
+
 # ---- what the engine hands the caller ----
 
 @dataclass(frozen=True)
@@ -957,6 +992,8 @@ class Engine:
             self._events.append(MoveRequested(sender, m.unit, m.public))
         elif isinstance(m, msg.MoveReply) and (target == self.me):
             self._take_move_reply(sender, m.flags, m.grant)
+        elif isinstance(m, msg.LockedCarry) and (target == self.me) and _carry_shaped(m):
+            self._events.append(CarryReceived(sender, CarryFrame(header, m)))
 
     def _take_move_reply(self, sender:bytes, flags:int, grant:bytes) -> None:
         '''A MOVE_REPLY to this client: an approval counts only when its grant

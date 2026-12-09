@@ -50,6 +50,7 @@ class AuthOp:
     MOVE_REQUEST = 15
     MOVE_REPLY = 16
     MOVE_GRANT = 17
+    CARRY = 18
 
 MOVE_FLAG_APPROVED = 1
 '''Set in MOVE_REPLY's flags: the old controller approved the move.'''
@@ -57,6 +58,8 @@ KEY_FLAG_ACTIVATE = 1
 '''Set in KEY's flags: the key becomes current on receipt.'''
 MEMBERS_PER_PAGE = 28
 '''The most keyed peers one MEMBERS page carries.'''
+CARRY_PAGES_MAX = 4
+'''The most pages one CARRY batch has.'''
 MEMBER_ENTRY_LEN = 16 + 32
 '''One MEMBERS entry: a keyed peer's uid and public key.'''
 
@@ -170,8 +173,8 @@ class KeyAck:
     seq: int
 
 @dataclass(frozen=True)
-class LockedMembers:
-    '''MEMBERS as received.
+class LockedPage:
+    '''A MEMBERS or CARRY page as received, which share a layout and lock.
 
         20 u8 page | 21 u8 pages | 22 u16 count | 24 u32 seq | 28 pad[4]
         32 nonce[24] | 56 (uid[16] ‖ public[32]) × count | mac[16]'''
@@ -189,6 +192,15 @@ class LockedMembers:
         if (text is None):
             return None
         return [(text[i:i + 16], text[i + 16:i + MEMBER_ENTRY_LEN]) for i in range(0, len(text), MEMBER_ENTRY_LEN)]
+
+@dataclass(frozen=True)
+class LockedMembers(LockedPage):
+    '''MEMBERS as received: one page of the keyed peers.'''
+
+@dataclass(frozen=True)
+class LockedCarry(LockedPage):
+    '''CARRY as received: a controller moving to this one lists the units it
+    brings along, page page carrying seq page + 1.'''
 
 @dataclass(frozen=True)
 class LockedHandover:
@@ -279,7 +291,7 @@ class MoveGrant:
     target: bytes
     grant: bytes
 
-AuthMsg = (Challenge | Response | Pubkey | LockedKey | KeyAck | LockedMembers | LockedHandover | Pair
+AuthMsg = (Challenge | Response | Pubkey | LockedKey | KeyAck | LockedMembers | LockedCarry | LockedHandover | Pair
            | LockedSuccession | Join | ShowCode | Pake | PakeReply | Cancel | MoveRequest | MoveReply | MoveGrant)
 
 def parse(p:bytes) -> AuthMsg|None:
@@ -300,11 +312,12 @@ def parse(p:bytes) -> AuthMsg|None:
         return LockedKey(target, p[20:52], u32(52), u32(56), p[60], p[61], p)
     if (op == AuthOp.KEY_ACK) and (n == KEY_ACK_LEN):
         return KeyAck(target, u32(20), u32(24))
-    if (op == AuthOp.MEMBERS) and (n >= 24):
+    if (op in (AuthOp.MEMBERS, AuthOp.CARRY)) and (n >= 24):
         count = struct.unpack_from('<H', p, 22)[0]
         if (n != MEMBERS_FIXED_LEN + MEMBER_ENTRY_LEN * count):
             return None
-        return LockedMembers(target, p[20], p[21], count, u32(24), p)
+        cls = LockedMembers if (op == AuthOp.MEMBERS) else LockedCarry
+        return cls(target, p[20], p[21], count, u32(24), p)
     if (op == AuthOp.HANDOVER) and (n == HANDOVER_LEN):
         return LockedHandover(target, p[20:36], p[36:68], u32(68), p)
     if (op == AuthOp.PAIR) and (n == COMMON_LEN):
@@ -440,7 +453,12 @@ def members(sender:bytes, target:bytes, page:int, pages:int, seq:int, entries:li
             nonce:bytes, pair_key:bytes) -> bytes:
     '''One MEMBERS page, sent by sender, locked under pair_key. entries is this
     page's share of the list, at most MEMBERS_PER_PAGE.'''
-    p = _common(AuthOp.MEMBERS, target) + struct.pack('<BBHI4x', page, pages, len(entries), seq) + nonce
+    return paged(AuthOp.MEMBERS, sender, target, page, pages, seq, entries, nonce, pair_key)
+
+def paged(op:int, sender:bytes, target:bytes, page:int, pages:int, seq:int, entries:list[tuple[bytes, bytes]],
+          nonce:bytes, pair_key:bytes) -> bytes:
+    '''One page of op, MEMBERS or CARRY, which share a layout.'''
+    p = _common(op, target) + struct.pack('<BBHI4x', page, pages, len(entries), seq) + nonce
     for uid, public in entries:
         p += uid + public
     return _lock_tail(p, MEMBERS_NONCE_AT, sender, pair_key)

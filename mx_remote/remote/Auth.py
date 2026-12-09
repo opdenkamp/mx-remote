@@ -21,7 +21,7 @@ from ..Uid import MxrDeviceUid
 
 if TYPE_CHECKING:
     from ..auth.claim import ClaimCode, PairFlags, PairKey, PairingCode
-    from ..auth.engine import Engine, MoveGrant, Outbound
+    from ..auth.engine import CarryFrame, Engine, MoveGrant, Outbound
     from ..auth.store import AuthMode, AuthStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -110,6 +110,19 @@ class AuthFrame:
     '''The seq it carries, which the unit's KEY_ACK names.'''
     payload: bytes = field(repr=False)
     '''The 0x5A payload.'''
+
+@dataclass(frozen=True)
+class CarryPage:
+    '''One CARRY page, opened (Remote.auth_open_carry()).'''
+    page: int
+    '''Its number, from 0.'''
+    pages: int
+    '''The pages of the batch.'''
+    seq: int
+    '''Its seq, which the KEY_ACK for it names: page + 1.'''
+    entries: list[tuple[MxrDeviceUid, bytes]]
+    '''Its share of the units the controller brings along, with their public
+    keys.'''
 
 @dataclass
 class AuthResend:
@@ -484,6 +497,24 @@ class RemoteAuth:
         from ..auth import msg
         self._engine()
         return AuthFrame(MxrDeviceUid(requester), 0, msg.move_reply(_uid(requester), False, msg.rejected_grant(_uid(unit))))
+
+    def auth_open_carry(self, frame:'CarryFrame', from_public:bytes, claimed:'PairKey|None') -> CarryPage:
+        '''Open a CARRY page (CarryReceived) under the pair key with its
+        sender, whose public key is from_public, as auth_build_key() takes
+        claimed: the key its KEY went under. ValueError when it does not open
+        under that key.'''
+        pair_key = self._pair_key_with(frame.sender, from_public, claimed)
+        if ((entries := frame.page.unlock(frame.header, pair_key)) is None):
+            raise ValueError('the CARRY does not open under this pair key')
+        return CarryPage(frame.page.page, frame.page.pages, frame.page.seq,
+                         [(MxrDeviceUid(u), p) for u, p in entries])
+
+    def auth_build_key_ack(self, to:MxrDeviceUid, seq:int) -> AuthFrame:
+        '''Build the KEY_ACK of seq for to, naming this client's current epoch:
+        the answer to a CARRY page, sent for every copy.'''
+        from ..auth import msg
+        epoch = self._engine().epoch
+        return AuthFrame(MxrDeviceUid(to), seq, msg.key_ack(_uid(to), epoch, seq))
 
     def auth_send(self, frame:AuthFrame) -> bool:
         '''Send a key-management frame: to its unit alone when that unit is

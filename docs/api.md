@@ -560,6 +560,9 @@ payload is at most 1420 bytes.
 .. autoclass:: mx_remote.remote.Auth.AuthResend
    :members:
 
+.. autoclass:: mx_remote.remote.Auth.CarryPage
+   :members:
+
 .. autoclass:: mx_remote.remote.Auth.KeyControllerState
    :members:
 
@@ -590,7 +593,7 @@ payload is at most 1420 bytes.
 .. automodule:: mx_remote.auth.engine
    :members: AuthEvent, Changed, KeyAcked, PubkeyReceived, PubkeyNotJoined, JoinRequested, JoinHeard,
       HandedOver, StaleEpoch, PakeAgreed, WrongCode, SessionLearnt, PeerHeard, MoveRequested, MoveReplied,
-      MoveGrant
+      CarryReceived, MoveGrant, CarryFrame
 ```
 
 ## Names from before OneIP

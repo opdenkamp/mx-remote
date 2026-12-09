@@ -161,6 +161,22 @@ s = msg.parse(built[24:])
 assert (s.controller_public, s.seq) == (C_KEYS.public, 10) and s.verify(built[:24], PAIR_KEY)
 print('locked      : KEY, MEMBERS, HANDOVER and SUCCESSION lock and unlock')
 
+# The firmware's CARRY: one page of two units, from a0.. to b0...
+CARRY = ("50383700a0a1a2a3a4a5a6a7a8a9aaabacadaeaf5a00a80012000000b0b1b2b3b4b5b6b7b8b9babbbcbdbebf00010200010000000000"
+         "0000404142434445464748494a4b4c4d4e4f505152535455565714f8c7b31425bfd1473d4d756351ab5df2dbcfa7773c35fd0258972e"
+         "65694dff6688701d21e7f26787cb8e3776a7a48e4bbaaf3bbb50624b6e25d22fcf6f928bdaaa7af19036c34f0d8a3a7450f412606656"
+         "94b8bca8f2e0c83a9d0f59f8adbaad7a706be73cdbc0211e6445a2010a4b")
+sender, target = run(0xA0, 16), run(0xB0, 16)
+carried = [(run(0xC0, 16), run(0x60, 32)), (run(0xD0, 16), run(0x80, 32))]
+built = auth_frame(sender, msg.paged(AuthOp.CARRY, sender, target, 0, 1, 1, carried, run(0x40, 24), run(0x00, 32)))
+assert built == unhex(CARRY)
+c = msg.parse(built[24:])
+assert isinstance(c, msg.LockedCarry) and not isinstance(c, msg.LockedMembers)
+assert (c.target, c.page, c.pages, c.count, c.seq) == (target, 0, 1, 2, 1)
+assert c.unlock(built[:24], run(0x00, 32)) == carried
+assert isinstance(msg.parse(unhex(MEMBERS)[24:]), msg.LockedMembers)
+print("carry       : the firmware's CARRY locks, parses and unlocks")
+
 # A flipped bit anywhere the tag or mac covers fails verification.
 signed = unhex(PING_SEALED_C3)
 for at in (2, 4, 20, 22, 24, 31, 32, 36, 40, 44, 59):
