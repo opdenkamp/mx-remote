@@ -747,4 +747,21 @@ def a_carried_list_opens_under_the_movers_pair_key():
         page[4:20] = target
         assert sent(AuthFrame(ctrl.uid, 1, bytes(page))) == [], target
 
+
+@case
+def a_carry_from_a_keyed_peer_is_reported():
+    """The controller that carries its units is a keyed peer by then, as this
+    client just paired it; CARRY goes unsigned by design, so it is reported
+    all the same."""
+    ctrl, mover, _ = admission()
+    ctrl_public = ctrl.remote.auth_public_key()
+    mover_public = mover.remote.auth_public_key()
+    ctrl.remote.auth_set_key_controller(KeyControllerState(
+        (1, bytes([0xC0]) * 32), AuthMode.ENFORCED, [(ctrl.uid, ctrl_public), (mover.uid, mover_public)]))
+    ctrl.events.take()
+    mover.remote.auth_send(carry(mover, ctrl, (0, 1, 1), [], bytes([0x11]) * 32))
+    ctrl.hear(mover)
+    events = ctrl.events.take()
+    assert len(events) == 1 and isinstance(events[0], CarryReceived) and events[0].peer == mover.uid, events
+
 print(f'ALL OK ({cases} cases)')

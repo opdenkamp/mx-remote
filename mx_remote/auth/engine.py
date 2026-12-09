@@ -850,12 +850,13 @@ class Engine:
     def _plain_from_member(self, frame:bytes, sender:bytes, now:float) -> Verdict:
         opcode = _u16(frame, 20)
         quiet = self._quiet_since(sender, now) >= PRESENCE_AFTER
-        if (opcode != OP_HELLO) and quiet:
+        # Every 0x5A op but RESPONSE and KEY_ACK goes unsigned by design: a
+        # lock under the pair key, or the op's own checks, authenticate it.
+        plain_by_design = (opcode == AUTH_OPCODE) and (len(frame) > HEADER_LEN) \
+            and (frame[HEADER_LEN] not in (AuthOp.RESPONSE, AuthOp.KEY_ACK))
+        if not plain_by_design and (opcode != OP_HELLO) and quiet:
             self._count_plain(sender, now)
-        key_management = (opcode == AUTH_OPCODE) and (len(frame) > HEADER_LEN) and (frame[HEADER_LEN] in (
-            AuthOp.CHALLENGE, AuthOp.PUBKEY, AuthOp.KEY, AuthOp.MEMBERS, AuthOp.HANDOVER, AuthOp.PAIR,
-            AuthOp.SUCCESSION))
-        if key_management or ((opcode == OP_HELLO) and quiet):
+        if plain_by_design or ((opcode == OP_HELLO) and quiet):
             return Verdict(frame, authority=False)
         return DROP
 

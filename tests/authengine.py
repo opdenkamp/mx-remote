@@ -469,13 +469,16 @@ def a_plain_frame_from_a_keyed_member():
     m = Member.paired(c, AuthMode.SIGNING)
     assert dropped(m.receive(ping(OTHER)))
     assert dropped(m.receive(hello(OTHER)))
-    for op in KEY_MANAGEMENT:
+    by_design = [op for op in range(AuthOp.CARRY + 1) if op not in (AuthOp.RESPONSE, AuthOp.KEY_ACK)]
+    for op in by_design:
         assert passed(m.receive(auth(OTHER, bytes([op, 0, 0, 0])))) == (False, False), op
     for op in (AuthOp.RESPONSE, AuthOp.KEY_ACK):
         assert dropped(m.receive(auth(OTHER, bytes([op, 0, 0, 0])))), op
 
     m.later(PRESENCE_AFTER)
     assert passed(m.receive(hello(OTHER))) == (False, False)
+    for op in by_design:
+        assert passed(m.receive(auth(OTHER, bytes([op, 0, 0, 0])))) == (False, False), op
     assert dropped(m.receive(ping(OTHER)))
     assert m.engine.plain_frames(OTHER, m.now) == (1, 0)
 
