@@ -42,8 +42,9 @@ jobs:
       - name: Install
         # Installs the declared dependencies and exercises the stub-generating
         # build hook, both of which can break per version on their own.
-        # The proxy extra too, which tests/proxy.py needs.
-        run: pip install '.[proxy]'
+        # The proxy and auth extras too, which tests/proxy.py and the auth
+        # suites need.
+        run: pip install '.[proxy,auth]'
 
       - name: Run the protocol suites
         run: python tests/run.py
