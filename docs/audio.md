@@ -30,12 +30,38 @@ await device.set_audio_endpoint_locked(1, True)
 Only an endpoint whose features include `FEATURE_AUDIO_LOCK` is written, since
 the device ignores the rest. Once the frame is away `audio_locked` reads the new
 lock, until the device reports its endpoints again. A report whose only change
-is a status, the routing or the device's own address fires the device's
-callbacks.
+is a status, the routing, the device's own address or its AES67 export fires
+the device's callbacks.
 
 `device.audio_endpoints.address` is the device's own address and HTTP port, as
 its report gives them. `device.audio_reported` is when its last report was
 taken, as `time.time()` read it.
+
+### AES67 export
+
+A unit encrypting its streams encrypts its AES67 flow too, unless a management
+application marks the flow for export: then the unit sends it unencrypted, for
+receivers outside the mesh such as Dante and Ravenna. A unit with the feature
+reports its export in `device.audio_endpoints.aes67`, an `Aes67Export`:
+
+```python
+export = device.audio_endpoints.aes67
+print(export.flags, export.offset_us, export.exported)
+
+await device.set_aes67_export(True)
+await device.set_aes67_offset(5000)    # play-out offset in microseconds
+```
+
+- `flags`: `Aes67Flag.EXPORT` while it is marked, `FLOW` while the flow runs,
+  and `CLEAR` while it goes out unencrypted.
+- `exported`: marked and unencrypted, the only state in which a receiver
+  outside the mesh can play the flow.
+- `offset_us`: 0 for the unit's default of `AES67_OFFSET_DEFAULT_US` (4000);
+  the offsets a unit takes are 0 and 1000 to 20000.
+
+Both commands are refused for a unit that reports no export, which a unit
+without the feature never does. Once the frame is away, `aes67` reads the new
+value until the unit reports its endpoints again.
 
 ### What a command holds
 

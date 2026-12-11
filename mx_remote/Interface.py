@@ -960,9 +960,27 @@ class AudioHop(NamedTuple):
     source: int
     '''The endpoint feeding it.'''
 
+@dataclass(frozen=True)
+class Aes67Export:
+    '''A unit's AES67 export: whether its flow leaves unencrypted for
+    receivers outside the mesh, such as Dante and Ravenna, and the play-out
+    offset it announces for them.'''
+    flags: Aes67Flag
+    '''The export's state, including bits this library has no name for.'''
+    offset_us: int
+    '''The play-out offset in microseconds; 0 is the unit's default of
+    AES67_OFFSET_DEFAULT_US.'''
+
+    @property
+    def exported(self) -> bool:
+        '''Whether the flow is marked and goes out unencrypted: the only state
+        in which a receiver outside the mesh can play it.'''
+        both = Aes67Flag.EXPORT | Aes67Flag.CLEAR
+        return (self.flags & both) == both
+
 class AudioEndpoints:
     def __init__(self, legacy_layout:bool|None=None, address:OneIPStreamSource|None=None,
-                 received:float|None=None) -> None:
+                 received:float|None=None, aes67:Aes67Export|None=None) -> None:
         self.endpoints:dict[int,AudioEndpoint] = {}
         self.legacy_layout = legacy_layout
         '''Whether the report used the audio module layout of released firmware
@@ -973,6 +991,9 @@ class AudioEndpoints:
         self.received = received
         '''When the report arrived, as time.time() read it; None when it was
         not received.'''
+        self.aes67 = aes67
+        '''The device's AES67 export, from the report's entry about the device
+        itself; None from a unit whose audio module reports none.'''
 
     def add(self, endpoint:AudioEndpoint) -> None:
         self.endpoints[endpoint.id] = endpoint
@@ -1022,10 +1043,10 @@ class AudioEndpoints:
 
     def same_status(self, other:'AudioEndpoints') -> bool:
         '''Whether every endpoint reports the same status and routing in both,
-        and the device the same address.'''
+        and the device the same address and AES67 export.'''
         if (self.endpoints.keys() != other.endpoints.keys()):
             return False
-        if (str(self.address) != str(other.address)):
+        if (str(self.address) != str(other.address)) or (self.aes67 != other.aes67):
             return False
         return all((ep.status == other.endpoints[k].status)
                    and (getattr(ep, 'in_routes', None) == getattr(other.endpoints[k], 'in_routes', None))
@@ -4425,6 +4446,14 @@ class DeviceBase(ABC):
     @abstractmethod
     async def set_audio_endpoint_locked(self, endpoint:int, locked:bool) -> bool:
         '''lock or unlock the audio source of one of this device's audio endpoints'''
+
+    @abstractmethod
+    async def set_aes67_export(self, export:bool) -> bool:
+        '''mark or unmark this unit's AES67 flow for export, unencrypted'''
+
+    @abstractmethod
+    async def set_aes67_offset(self, offset_us:int) -> bool:
+        '''set the play-out offset this unit announces for its AES67 flow'''
 
     @abstractmethod
     async def request_oneip_testcard(self) -> bool:

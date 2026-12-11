@@ -335,6 +335,26 @@ class OneIPVideoProcessorFeature(IntFlag):
 	RTOS = (1 << 0)
 	'''The RTOS image on the p8 bitstream, which has every command.'''
 
+class Aes67Flag(IntFlag):
+	'''The state of a unit's AES67 export, as Aes67Export reports it.'''
+	EXPORT = (1 << 0)
+	'''A management application marked the unit's AES67 flow for export.'''
+	FLOW   = (1 << 1)
+	'''The unit's AES67 flow is running.'''
+	CLEAR  = (1 << 2)
+	'''The flow goes out unencrypted now.'''
+
+AES67_OFFSET_DEFAULT_US = 4000
+"""The play-out offset a unit uses for its AES67 flow when none is set, in
+microseconds."""
+
+AES67_OFFSET_MIN_US = 1000
+"""The smallest play-out offset a unit takes, in microseconds, besides 0 for
+its default."""
+
+AES67_OFFSET_MAX_US = 20000
+"""The largest play-out offset a unit takes, in microseconds."""
+
 class OneIPDeviceSetting(IntFlag):
 	'''The device settings a OneIP configuration can carry, each on its own bit.
 
@@ -382,7 +402,9 @@ class OneIPDeviceSetting(IntFlag):
 	PTP_PRIORITY1      = (1 << 16)
 	'''The priority1 the device announces as a PTP grandmaster.'''
 	AES67              = (1 << 17)
-	'''Sends the source's audio as an AES67 flow, where the source allows.'''
+	'''Sends the source's audio as an AES67 flow, where the source allows. A
+	unit encrypting its streams encrypts this flow too, unless it is marked for
+	export with Device.set_aes67_export().'''
 	POWER_SAVE_LEVEL   = (1 << 18)
 	'''The level the device powers down to in power save. A device picks it
 	itself: the level that saves the most while its input and display can

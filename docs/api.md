@@ -326,6 +326,25 @@ How a source unit encrypts its streams, as it reports it.
    :members:
 ```
 
+## AES67 export
+
+A unit's AES67 flow, sent unencrypted for receivers outside the mesh once it is
+marked for export.
+
+```{eval-rst}
+.. autoclass:: mx_remote.Aes67Export
+   :members:
+
+.. autoclass:: mx_remote.proto.Constants.Aes67Flag
+   :members:
+
+.. autodata:: mx_remote.proto.Constants.AES67_OFFSET_DEFAULT_US
+
+.. autodata:: mx_remote.proto.Constants.AES67_OFFSET_MIN_US
+
+.. autodata:: mx_remote.proto.Constants.AES67_OFFSET_MAX_US
+```
+
 ## Application messages
 
 Messages applications exchange over the mesh under their own vendor id.

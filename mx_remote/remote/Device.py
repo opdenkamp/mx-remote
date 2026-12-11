@@ -95,7 +95,8 @@ import ipaddress
 import logging
 import time
 
-from ..Interface import DeviceBase, BayBase, DeviceRegistry
+from ..Interface import DeviceBase, BayBase, DeviceRegistry, Aes67Export
+from ..proto.Constants import AES67_OFFSET_MAX_US, AES67_OFFSET_MIN_US, Aes67Flag
 from ..proto.FrameBase import FrameBase
 from ..proto.Constants import (MXR_PROTOCOL_VERSION_SLOW_HELLO, PROXY_ANNOUNCE_WINDOW, ONEIP_DOWNMIX_LFE_MAX, ONEIP_LOCALE_MAX, ONEIP_TILING_MIN, ONEIP_TILING_WIDTH_STEP, ONEIP_TILING_X_STEP, OSD_MESSAGE_TEXT_MAX, OsdMessageFlag, OsdMessagePriority, BayFeaturesMask, DeviceFeature, Endpoints, MxrSignalType, OneIPDeviceSetting, OneIPVideoProcessorFeature, OneIPVlanFlag,
                               OneIPTestPattern, OneIPToneMode,
@@ -2521,6 +2522,61 @@ class Device(DeviceBase):
 			return False
 		self.audio_commanded()
 		self._hold_audio_switch(endpoint, AudioFeatures.FEATURE_AUDIO_LOCK, locked)
+		return True
+
+	async def set_aes67_export(self, export:bool) -> bool:
+		'''Mark or unmark this unit's AES67 flow for export, which has the unit
+		send it unencrypted for receivers outside the mesh, such as Dante and
+		Ravenna. A unit takes it only from a management application, and the
+		flow goes out unencrypted only once it reports Aes67Flag.CLEAR as well.
+
+		Refused unless the unit reported an audio_endpoints.aes67 export, which
+		a unit without the feature never does. Once the frame is away, that
+		export reads the new mark until the unit reports its endpoints again,
+		and its reports are ignored for AUDIO_REPORT_GUARD.
+		'''
+		if ((held := self._aes67_export('marking')) is None):
+			return False
+		flags = (held.flags | Aes67Flag.EXPORT) if export else (held.flags & ~Aes67Flag.EXPORT)
+		frame = FrameV2IPAudio.construct_aes67_export(mxr=self.registry, target=self.remote_id, export=export)
+		return self._send_aes67(frame, replace(held, flags=Aes67Flag(flags)))
+
+	async def set_aes67_offset(self, offset_us:int) -> bool:
+		'''Set the play-out offset this unit announces for its AES67 flow, in
+		microseconds: 0 for the unit's default of AES67_OFFSET_DEFAULT_US,
+		otherwise AES67_OFFSET_MIN_US to AES67_OFFSET_MAX_US.
+
+		Refused as set_aes67_export() is, and for an offset outside that range.
+		'''
+		if (offset_us != 0) and not (AES67_OFFSET_MIN_US <= offset_us <= AES67_OFFSET_MAX_US):
+			_LOGGER.warning(f"not setting the AES67 offset of {self} to {offset_us} us: "
+			                f"it is 0 or {AES67_OFFSET_MIN_US} to {AES67_OFFSET_MAX_US} us")
+			return False
+		if ((held := self._aes67_export('setting the offset of')) is None):
+			return False
+		frame = FrameV2IPAudio.construct_aes67_offset(mxr=self.registry, target=self.remote_id, offset_us=offset_us)
+		return self._send_aes67(frame, replace(held, offset_us=offset_us))
+
+	def _aes67_export(self, doing:str) -> Aes67Export|None:
+		'''The AES67 export the unit reported, None after logging why there is
+		none to command.'''
+		endpoints = self._audio_endpoints
+		export = endpoints.aes67 if (endpoints is not None) else None
+		if (export is None):
+			why = 'it has not reported its audio endpoints' if (endpoints is None) else 'it reports no AES67 export'
+			_LOGGER.warning(f"not {doing} the AES67 flow of {self}: {why}")
+		return export
+
+	def _send_aes67(self, frame:FrameBase|None, held:Aes67Export) -> bool:
+		'''Send an AES67 command, then hold what it sets as the unit's export
+		until the unit reports its endpoints again.'''
+		if (frame is None) or (self.registry.transmit(frame.frame, to=self) != len(frame.frame)):
+			return False
+		self.audio_commanded()
+		endpoints = self._audio_endpoints
+		if (endpoints is not None) and (endpoints.aes67 != held):
+			endpoints.aes67 = held
+			self.call_callbacks()
 		return True
 
 	async def request_oneip_testcard(self) -> bool:

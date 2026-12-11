@@ -14,7 +14,8 @@ from ..compat import override
 
 from .FrameHeader import FrameHeader
 from .FrameBase import FrameBase
-from ..Interface import DeviceRegistry, MxrDeviceUid, OneIPStreamSource, AudioFeatures, AudioEndpoint, AudioEndpoints, AudioChangeSource, AudioLink, AudioLinks
+from ..Interface import DeviceRegistry, MxrDeviceUid, OneIPStreamSource, AudioFeatures, AudioEndpoint, AudioEndpoints, AudioChangeSource, AudioLink, AudioLinks, Aes67Export
+from .Constants import Aes67Flag
 
 
 V2IP_AUDIO_EP_ID_NONE = 0xFF
@@ -50,6 +51,8 @@ class AudioCommandOpcode(IntEnum):
     VOLUME = 4
     LINKS = 5
     LOCK = 6
+    AES67_EXPORT = 7
+    AES67_OFFSET = 8
 
 class AudioEntryType(IntEnum):
     '''Type discriminator for audio configuration entries.'''
@@ -58,6 +61,8 @@ class AudioEntryType(IntEnum):
     ADDRESS = 2
     ROUTE_IN = 3
     PARENT = 5
+    AES67 = 6
+    '''The device's AES67 export, on the entry about the device itself.'''
     UNKNOWN = 0xFF
 
 class EndpointStatus:
@@ -176,6 +181,18 @@ class AudioEntry:
         if (self.entry_type != AudioEntryType.PARENT):
             return None
         return self._frame.payload_u8(idx=(self._idx + 8))
+
+    @cached_property
+    def aes67(self) -> Aes67Export|None:
+        '''The export an AES67 entry reports: its flags at 8, the play-out
+        offset at 12.'''
+        if (self.entry_type != AudioEntryType.AES67):
+            return None
+        flags = self._frame.payload_u32(idx=(self._idx + 8))
+        offset = self._frame.payload_u32(idx=(self._idx + 12))
+        if (flags is None) or (offset is None):
+            return None
+        return Aes67Export(flags=Aes67Flag(flags), offset_us=offset)
 
     @cached_property
     def stream_address(self) -> StreamAddress|None:
@@ -421,10 +438,19 @@ class AudioConfig:
         return None
 
     @cached_property
+    def aes67(self) -> Aes67Export|None:
+        '''The device's AES67 export, from its entry about itself.'''
+        for entry in self.entries:
+            if (entry.entry_type == AudioEntryType.AES67) and (entry.id == V2IP_AUDIO_EP_ID_NONE):
+                return entry.aes67
+        return None
+
+    @cached_property
     def endpoints(self) -> AudioEndpoints:
         rv = AudioEndpoints(legacy_layout=((self._stride == _AUDIO_ENTRY_SIZE_LEGACY)
                                            if (self.nb_endpoints > 0) else None),
-                            address=self.control_address, received=self.data.timestamp)
+                            address=self.control_address, received=self.data.timestamp,
+                            aes67=self.aes67)
         eps:dict[int,AudioEndpointImpl] = {}
 
         for entry in self.entries:
@@ -792,6 +818,10 @@ class FrameV2IPAudio(FrameBase):
         '''Dispatch processing to the resolved sub-type frame.'''
         if not self.acted_on:
             return
+        # An AES67 command caches nothing: the unit reports its endpoints again
+        # once it has acted.
+        if self.opcode in (AudioCommandOpcode.AES67_EXPORT, AudioCommandOpcode.AES67_OFFSET):
+            return
         try:
             self._frame.process()
         except Exception as e:
@@ -842,10 +872,26 @@ class FrameV2IPAudio(FrameBase):
         body = _audio_cmd_header(AudioCommandOpcode.LOCK, target) + _pack_audio_param(endpoint_id, 1 if locked else 0)
         return FrameBase.construct_base(target=target, mxr=mxr, opcode=0x43, payload=body)
 
+    @staticmethod
+    def construct_aes67_export(mxr:DeviceRegistry, target:MxrDeviceUid, export:bool) -> FrameBase|None:
+        '''Mark or unmark the target's AES67 flow for export: sub-opcode 7 about
+        the device itself.'''
+        body = _audio_cmd_header(AudioCommandOpcode.AES67_EXPORT, target) \
+            + _pack_audio_param(V2IP_AUDIO_EP_ID_NONE, 1 if export else 0)
+        return FrameBase.construct_base(target=target, mxr=mxr, opcode=0x43, payload=body)
+
+    @staticmethod
+    def construct_aes67_offset(mxr:DeviceRegistry, target:MxrDeviceUid, offset_us:int) -> FrameBase|None:
+        '''Set the play-out offset the target announces for its AES67 flow:
+        sub-opcode 8 about the device itself.'''
+        body = _audio_cmd_header(AudioCommandOpcode.AES67_OFFSET, target) \
+            + _pack_audio_param(V2IP_AUDIO_EP_ID_NONE, offset_us)
+        return FrameBase.construct_base(target=target, mxr=mxr, opcode=0x43, payload=body)
+
     @cached_property
     def opcode(self) -> AudioCommandOpcode:
         val = self.payload_u16(idx=0)
-        if (val is None) or (val > AudioCommandOpcode.LOCK.value):
+        if (val is None) or (val > AudioCommandOpcode.AES67_OFFSET.value):
             return AudioCommandOpcode.UNKNOWN
         return AudioCommandOpcode(value=val)
 
@@ -855,6 +901,10 @@ class FrameV2IPAudio(FrameBase):
         return self.payload_uuid(idx=4)
 
     def __str__(self) -> str:
+        if self.opcode == AudioCommandOpcode.AES67_EXPORT:
+            return f"audio AES67 export of {self.uid}: {self.payload_u32(idx=24)}"
+        if self.opcode == AudioCommandOpcode.AES67_OFFSET:
+            return f"audio AES67 offset of {self.uid}: {self.payload_u32(idx=24)} us"
         try:
             return str(self._frame)
         except Exception as e:
