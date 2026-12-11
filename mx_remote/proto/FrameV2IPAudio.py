@@ -130,7 +130,7 @@ class AudioEntry:
     @cached_property
     def entry_type(self) -> AudioEntryType:
         val = self._frame.payload_u8(idx=(self._idx + 1))
-        if (val is None) or (val > AudioEntryType.PARENT.value):
+        if (val is None) or (val not in AudioEntryType._value2member_map_):
             return AudioEntryType.UNKNOWN
         return AudioEntryType(value=val)
 

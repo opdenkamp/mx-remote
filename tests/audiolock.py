@@ -80,6 +80,17 @@ assert len(calls) == 2, 'locking the source was not reported'
 assert dev.audio_endpoint_by_id(1).audio_locked is True
 print('status      : read behind the features; a changed status is a change')
 
+# An entry of a type this library has no name for is skipped, and the report
+# around it is still taken.
+def with_entry(tree, entry_type):
+    p = bytearray(tree) + bytes([0xFF, entry_type]) + bytes([0xA5] * 14)
+    p[28:30] = struct.pack('<H', 3)
+    return bytes(p)
+skipping = hello(0x18)
+rx(uid(0x18), 0x43, with_entry(lockable_tree(0, 0, reporter=uid(0x18)), 4))
+assert skipping.audio_endpoint_by_id(1) is not None, 'an entry of an unknown type dropped the report'
+print('entries     : one of an unknown type is skipped')
+
 # A lock another controller sends is decoded, and caches nothing: the device
 # answers it by re-sending its tree.
 body = struct.pack('<H', 6) + bytes(2) + uid(0x10) + struct.pack('<HHI', 5, 0, 1)
