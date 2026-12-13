@@ -1054,8 +1054,10 @@ class Bay(BayBase):
         frame (0x24) is used when ``audio_fmt`` is provided (so the receiver's
         sample rate and channel count can be overridden) or when ``source`` is a
         raw address (so its destination port is carried -- the legacy 0x1F frame
-        has no port field). A raw address without a port defaults to the standard
-        OneIP audio port. video/anc are sent as 0.0.0.0:0 (no change).
+        has no port field). A raw address without a port defaults to
+        V2IP_UDP_PORT_AUDIO. A unit whose AES67 flow is on sends its audio on
+        V2IP_UDP_PORT_AES67 instead, so route to one by the port it reports.
+        video/anc are sent as 0.0.0.0:0 (no change).
 
         True means the frame was sent, not that the sink applied it: none of
         these frames is acknowledged, so a sink that declines the route answers

@@ -54,4 +54,9 @@ V2IP_UDP_PORT_ANC = 50021
 V2IP_UDP_PORT_AUDIO = 50022
 """Default destination UDP port for a OneIP audio stream (firmware ``V2IP_UDP_PORT_AUDIO``)."""
 
+V2IP_UDP_PORT_AES67 = 5004
+"""Destination UDP port of a OneIP audio stream while its unit's AES67 flow is
+on: the RTP port AES67 receivers listen on by default (firmware
+``V2IP_UDP_PORT_AES67``)."""
+
 BASE_PATH = os.path.dirname(__file__)
