@@ -7,6 +7,7 @@
 '''Protocol frame for amplifier zone settings (gain, EQ, delay, power mode).'''
 
 from functools import cached_property
+from typing import Any
 from .FrameBase import FrameBase
 from ..Interface import DeviceBase, BayBase, AmpZoneSettings, DeviceRegistry
 from ..Uid import MxrDeviceUid
@@ -37,11 +38,41 @@ _LOGGER = logging.getLogger(__name__)
 
 _PAYLOAD_SIZE = 56
 
+_U8_FIELDS = ('gain_left', 'gain_right', 'volume_min', 'volume_max', 'bass', 'treble', 'bridged',
+              'power_mode', 'power_level')
+_U32_FIELDS = ('delay_left', 'delay_right', 'power_timeout')
+_EQ_FIELDS = ('eq_left', 'eq_right')
+_EQ_BANDS = 5
+
+def _unfit_field(settings:AmpZoneSettings) -> str|None:
+    '''The first field whose value does not fit its width on the wire, None
+    when every one does.'''
+    def fits(value:Any, top:int) -> bool:
+        return isinstance(value, int) and not isinstance(value, bool) and (0 <= value <= top)
+    for name in _U8_FIELDS:
+        if not fits(getattr(settings, name, None), 0xFF):
+            return name
+    for name in _U32_FIELDS:
+        if not fits(getattr(settings, name, None), 0xFFFFFFFF):
+            return name
+    for name in _EQ_FIELDS:
+        bands = getattr(settings, name, None)
+        if not isinstance(bands, (list, tuple)) or (len(bands) != _EQ_BANDS) \
+                or not all(fits(band, 0xFF) for band in bands):
+            return name
+    return None
+
 class FrameAmpZoneSettings(FrameBase):
     '''Amplifier zone settings for a bay (gain, EQ, delay, power mode, etc.).'''
     @staticmethod
     def construct(mxr:DeviceRegistry, target:BayBase, settings:AmpZoneSettings) -> FrameBase|None:
-        '''Build an amplifier zone settings frame for transmission.'''
+        '''Build an amplifier zone settings frame for transmission; None when a
+        field does not fit its width on the wire, which would otherwise be
+        sent cut down to it.'''
+        if ((unfit := _unfit_field(settings)) is not None):
+            _LOGGER.warning(f"not sending zone settings to {target}: {unfit} = "
+                            f"{getattr(settings, unfit, None)!r} does not fit its field")
+            return None
         payload = bytearray()
         payload += target.device.remote_id.byte_value
         payload.append(target.port & 0xFF)

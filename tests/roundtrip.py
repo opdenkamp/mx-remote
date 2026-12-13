@@ -195,5 +195,24 @@ assert f.eq_left == [1, 2, 3, 4, 5] and f.eq_right == [6, 7, 8, 9, 10]
 assert f.delay_left != f.delay_right and f.gain_left != f.gain_right
 print('0x3D : every field round-trips, none swapped with its neighbour')
 
+# A value that does not fit its field is refused rather than cut down to it:
+# a gain of 256 would go out as 0, and a delay of -1 cannot be packed at all.
+# The largest value each field holds still goes out.
+import copy
+top = copy.deepcopy(settings)
+top.gain_left, top.delay_left, top.power_timeout = 0xFF, 0xFFFFFFFF, 0xFFFFFFFF
+top.eq_right = [0xFF] * 5
+f = decode(FrameAmpZoneSettings.construct(mxr=mx, target=out_bay, settings=top))
+assert (f.gain_left, f.delay_left, f.power_timeout, f.eq_right) == (0xFF, 0xFFFFFFFF, 0xFFFFFFFF, [0xFF] * 5)
+for field, value in (('gain_left', 256), ('bass', -1), ('delay_right', -1), ('delay_left', 1 << 32),
+                     ('power_timeout', 1 << 32), ('eq_left', [1, 2, 3, 4]), ('eq_right', [1, 2, 3, 4, 256]),
+                     ('treble', True), ('volume_max', 1.5)):
+    bad = copy.deepcopy(settings)
+    setattr(bad, field, value)
+    assert FrameAmpZoneSettings.construct(mxr=mx, target=out_bay, settings=bad) is None, (field, value)
+unset = AmpZoneSettings()
+assert FrameAmpZoneSettings.construct(mxr=mx, target=out_bay, settings=unset) is None, 'settings with no fields set'
+print('0x3D : a value that does not fit its field is refused, the largest that does goes out')
+
 print()
 print('ALL OK')
