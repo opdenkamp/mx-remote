@@ -1508,6 +1508,10 @@ class BayBase(ABC):
     def set_zone_settings(self, settings:AmpZoneSettings) -> bool:
         pass
 
+    @abstractmethod
+    async def set_route(self, source:'BayBase|None') -> bool:
+        '''route an input of this output's own device to it, or nothing with None'''
+
     @property
     @abstractmethod
     def encoder_disabled(self) -> bool:
@@ -4454,6 +4458,10 @@ class DeviceBase(ABC):
     @abstractmethod
     async def set_aes67_offset(self, offset_us:int) -> bool:
         '''set the play-out offset this unit announces for its AES67 flow'''
+
+    @abstractmethod
+    async def set_amp_dolby_settings(self, mode:int, pcm_upmix:bool) -> bool:
+        '''set this amplifier's Dolby mode and whether it up-mixes PCM'''
 
     @abstractmethod
     async def request_oneip_testcard(self) -> bool:

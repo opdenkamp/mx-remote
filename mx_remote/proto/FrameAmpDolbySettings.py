@@ -8,14 +8,31 @@
 
 from .FrameBase import FrameBase
 from .FrameHeader import FrameHeader
-from ..Interface import DeviceBase, AmpDolbySettings
+from ..Interface import DeviceBase, DeviceRegistry, AmpDolbySettings
 from ..Uid import MxrDeviceUid
 import logging
 
 _LOGGER = logging.getLogger(__name__)
 
+AMP_DOLBY_MODE_MAX = 2
+'''The highest Dolby mode an amplifier takes: 0 standard, 1 three-zone Dolby,
+2 four-zone Dolby. The amplifier applies any mode it is sent unchecked.'''
+
 class FrameAmpDolbySettings(FrameBase):
     '''Amplifier Dolby audio processing settings.'''
+    @staticmethod
+    def construct(mxr:DeviceRegistry, target:DeviceBase, mode:int, pcm_upmix:bool) -> FrameBase|None:
+        '''Build a request for the amplifier target to take mode and PCM
+        up-mix, which it applies together.
+
+        Wire layout (mxr_amp_dolby_settings, ALIGN(8)):
+            0..16   target uid
+            16      mode
+            17      flags: bit 0 PCM up-mix, the only bit the amplifier reads
+            18..24  padding'''
+        payload = target.remote_id.byte_value + bytes([mode, int(pcm_upmix)]) + bytes(6)
+        return FrameBase.construct_base(target=target, mxr=mxr, opcode=0x3E, payload=payload)
+
     @property
     def target_device(self) -> DeviceBase|None:
         '''Target device for the Dolby settings.'''

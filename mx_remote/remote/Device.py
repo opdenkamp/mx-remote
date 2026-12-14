@@ -91,6 +91,7 @@ from ..compat import override
 from dataclasses import replace
 from datetime import datetime
 from enum import Enum
+import copy
 import ipaddress
 import logging
 import time
@@ -111,6 +112,7 @@ from ..proto.Constants import (MXR_PROTOCOL_VERSION_SLOW_HELLO, PROXY_ANNOUNCE_W
                               MXR_RC_STATUS_NAME_LEN, RCType)
 from ..proto.FrameUnitCommand import FrameUnitCommand
 from ..proto.FrameV2IPAudio import AUDIO_LAYOUT_SINCE, AUDIO_REPORT_GUARD, AudioEndpointImpl, FrameV2IPAudio
+from ..proto.FrameAmpDolbySettings import AMP_DOLBY_MODE_MAX, FrameAmpDolbySettings
 from ..proto.FrameV2IPDeviceConfiguration import FrameV2IPDeviceConfiguration
 from ..proto.FrameV2IPPowerSave import FrameV2IPPowerSave
 from ..proto.FrameV2IPOsdSync import FrameV2IPOsdSync, OsdMessageReport, OSD_KIND_MESSAGE_REQUEST, OSD_KIND_MESSAGE_SET
@@ -2577,6 +2579,33 @@ class Device(DeviceBase):
 		if (endpoints is not None) and (endpoints.aes67 != held):
 			endpoints.aes67 = held
 			self.call_callbacks()
+		return True
+
+	async def set_amp_dolby_settings(self, mode:int, pcm_upmix:bool) -> bool:
+		'''Set this amplifier's Dolby mode, 0 standard, 1 three-zone Dolby or 2
+		four-zone Dolby, and whether it up-mixes PCM to 5.1. The amplifier
+		applies both on every request, so a caller changing one passes the
+		other as dolby_settings holds it. It takes the request from management
+		only.
+
+		Refused unless the device reported dolby_settings, which only a ProAmp8
+		(v1) does, and for any other mode, which the amplifier would apply
+		unchecked. Once the frame is away, dolby_settings holds the new mode and
+		up-mix until the amplifier reports them again.
+		'''
+		if not isinstance(mode, int) or isinstance(mode, bool) or not (0 <= mode <= AMP_DOLBY_MODE_MAX):
+			_LOGGER.warning(f"not setting the Dolby mode of {self} to {mode!r}: it is 0 to {AMP_DOLBY_MODE_MAX}")
+			return False
+		if ((current := self._dolby_settings) is None):
+			_LOGGER.warning(f"not setting the Dolby settings of {self}: it has reported none")
+			return False
+		frame = FrameAmpDolbySettings.construct(mxr=self.registry, target=self, mode=mode, pcm_upmix=pcm_upmix)
+		if (frame is None) or (self.registry.transmit(frame.frame, to=self) != len(frame.frame)):
+			return False
+		held = copy.copy(current)
+		held.mode = mode
+		held.pcm_upmix = bool(pcm_upmix)
+		self.dolby_settings = held
 		return True
 
 	async def request_oneip_testcard(self) -> bool:

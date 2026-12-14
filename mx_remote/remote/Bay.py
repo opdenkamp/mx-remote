@@ -26,6 +26,7 @@ from ..proto.FrameRCAction import FrameRCAction
 from ..proto.FrameTXRCKey import FrameTXRCKey
 from ..proto.FrameVolumeSet import FrameVolumeSet
 from ..proto.FrameAmpZoneSettings import FrameAmpZoneSettings
+from ..proto.FrameSetRoute import FrameSetRoute, PORT_NOT_ROUTED
 from ..Interface import (
     VideoColourSpace,
     VideoSignalDetails,
@@ -1169,6 +1170,38 @@ class Bay(BayBase):
         if (source is None):
             return False
         return await self.select_video_source(source.port, opt)
+
+    @override
+    async def set_route(self, source:BayBase|None) -> bool:
+        '''Route source, an input of this output's own device, to this output,
+        or route nothing to it with None. The device takes the request from
+        management only.
+
+        Nothing answers the request, and a ProAmp8 drops one it cannot apply,
+        so the route here stays as it was until the device next reports its
+        bay configuration. A ProAmp8's outputs in a Dolby group follow the
+        group's first output, so the group is routed through that one.
+
+        Refused for a OneIP unit, which select_video_source() and
+        select_audio_source() route, and unless this is an output and source
+        an input of the same device.'''
+        if self.device.is_oneip:
+            _LOGGER.warning(f"not routing {self}: a OneIP unit is routed by its source streams")
+            return False
+        if not self.is_output:
+            _LOGGER.warning(f"not routing {self}: not an output")
+            return False
+        if (source is None):
+            port = PORT_NOT_ROUTED
+        elif (source.device is not self.device) or not source.is_input:
+            _LOGGER.warning(f"not routing {source} to {self}: not an input of {self.device}")
+            return False
+        else:
+            port = source.port
+        frame = FrameSetRoute.construct(mxr=self.device.registry, target=self.device, sink=self.port, source=port)
+        if (frame is None):
+            return False
+        return self.device.registry.transmit(frame.frame, to=self.device) == len(frame.frame)
 
     @override
     async def set_name(self, name:str) -> bool:

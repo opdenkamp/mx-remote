@@ -7,10 +7,14 @@
 '''Protocol frame for routing change requests (MX_SET_ROUTE, opcode 0x09).'''
 
 from functools import cached_property
-from .FrameBase import FrameBase
+import struct
+from .FrameBase import FrameBase, append_payload_str
+from ..Interface import DeviceBase, DeviceRegistry
 
 ROUTE_REQUEST_SIZE = 21
 '''The shortest routing request a unit takes, of either opcode.'''
+PORT_NOT_ROUTED = 0xFFFE
+'''The source port a routing request names to route nothing.'''
 
 class FrameSetRoute(FrameBase):
     '''Routing change request payload: mxr_routing_change_request.
@@ -25,6 +29,14 @@ class FrameSetRoute(FrameBase):
     added, so the two must agree on their bay widths. A unit takes either only
     at ROUTE_REQUEST_SIZE bytes or more.
     '''
+    @staticmethod
+    def construct(mxr:DeviceRegistry, target:DeviceBase, sink:int, source:int) -> FrameBase|None:
+        '''Build a request for target to route its source port to its sink
+        port, PORT_NOT_ROUTED for none. The device is named by its serial: the
+        request carries no uid.'''
+        payload = bytes(append_payload_str(payload=[], value=target.serial, sz=16))
+        payload += struct.pack('<HHB', sink, source, 0)
+        return FrameBase.construct_base(target=target, mxr=mxr, opcode=0x09, payload=payload)
 
     @cached_property
     def serial(self) -> str | None:

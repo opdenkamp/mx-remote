@@ -55,6 +55,7 @@ SUITES = [
     'v2iptestcard', # a V2IP sink's test pattern, tone and lip-sync flash
     'audiolock',    # an audio endpoint's status, and locking its source
     'aes67',        # a unit's AES67 export: its report, marking it and its offset
+    'ampcontrol',   # a ProAmp8's Dolby settings and routing a zone
     'audioroute',   # audio routes across units, and what a sent audio command holds
     'staterequest', # a device that may have missed state is asked for it
     'routes',       # what a OneIP output is routed to, as the frames a unit acts on move it
