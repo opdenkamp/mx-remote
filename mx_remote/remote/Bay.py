@@ -1518,15 +1518,18 @@ class Bay(BayBase):
         '''Set the route to sources the device has resolved: a bay, or the port
         of one its mappings have yet to create, which is taken once they do.
 
-        A source that names nothing, 0xFF among them, keeps the route: a unit
-        writes 0xFF to both fields of its output's record whenever either is
-        unrouted, or routed to a port too wide for the field. Its routing change
-        report is what clears a route.'''
-        if (video is not None):
+        A source that names nothing, 0xFF among them, clears the route only on
+        an amplifier, which routes audio alone and sends no routing change
+        report. Any other unit writes 0xFF to both fields of its output's record
+        whenever either is unrouted, or routed to a port too wide for the field,
+        and clears a route with its routing change report, so there it keeps
+        the route.'''
+        amp = self.device.is_amp
+        if (video is not None) or amp:
             self._pending_video_port = video if isinstance(video, int) else None
             if not isinstance(video, int):
                 self.video_source = video
-        if (audio is not None):
+        if (audio is not None) or amp:
             self._pending_audio_port = audio if isinstance(audio, int) else None
             if not isinstance(audio, int):
                 self.audio_source = audio

@@ -4,7 +4,8 @@
 ## author: Lars Op den Kamp (lars@opdenkamp-it.nl)  ##
 ## copyright (c) 2021-2026 Op den Kamp IT Solutions ##
 ######################################################
-'''Driving a ProAmp8: its Dolby settings (0x3E) and routing a zone (0x09).
+'''Driving a ProAmp8: its Dolby settings (0x3E), routing a zone (0x09), and an
+unrouted zone in its bay configuration.
 
 Each command is asserted in both directions: every refusal sits next to a
 command that goes out, to a device it is valid for.
@@ -114,5 +115,13 @@ rx(uid(0x12), 0x02, rec(0, 0, 0, F.HDMI_IN) + rec(127, 1, 0, F.HDMI_OUT | F.ONEI
 assert not run(oneip.get_by_portnum(127).set_route(oneip.get_by_portnum(0))), 'routed a OneIP unit'
 assert not sent, 'a refused route was sent'
 print('0x09 route  : serial, sink and source u16, no_power_on 0, 21 bytes; 0xFFFE for none')
+
+# ------------------------------------------------- an amp's 0xFF unroutes a zone
+
+rx(uid(0x10), 0x02, rec(8, 1, 0, F.AUDIO_AMP_OUT, 1, 1))
+assert zone.audio_source is src2, 'the reported route was not taken'
+rx(uid(0x10), 0x02, rec(8, 1, 0, F.AUDIO_AMP_OUT, 0xFF, 0xFF))
+assert (zone.video_source, zone.audio_source) == (None, None), 'an amp zone kept a source it reports as 0xFF'
+print('amp 0xFF    : a zone reported with no source is unrouted')
 
 print('ALL OK')
