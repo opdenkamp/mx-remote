@@ -4515,6 +4515,15 @@ class DeviceBase(ABC):
 
     @property
     @abstractmethod
+    def oneip_sink_sdp_received(self) -> float|None:
+        '''When this OneIP output's last oneip_sink_sdp report arrived, None
+        until one has. Every report counts, one repeating the last included,
+        which changes nothing else, and the time is kept while the output is
+        offline: a report later than the output's return is its answer to
+        request_oneip_sink_sdp().'''
+
+    @property
+    @abstractmethod
     def oneip_privacy(self) -> OneIPPrivacy|None:
         '''How this OneIP source unit's streams are encrypted, as it last
         reported it, None until it has. It reports when that changes and at

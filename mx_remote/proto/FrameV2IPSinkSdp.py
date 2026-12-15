@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from functools import cached_property
 import ipaddress
 import struct
-from typing import Any
+from typing import Any, NamedTuple
 from ..compat import override
 from .Constants import (OneIPSdpClockMode, OneIPSdpClockState, OneIPSdpEncoding, OneIPSdpFlag,
                         OneIPSdpMediaClock, OneIPSdpRefClock)
@@ -75,6 +75,12 @@ class SdpDescriptionPage:
     text: bytes
     timestamp: float
     '''When the page arrived.'''
+
+class SinkSdpReport(NamedTuple):
+    '''An output's report of what it plays from a session description, and
+    when it arrived.'''
+    status: OneIPSinkSdp
+    at: float
 
 def _cstr(data:bytes) -> str:
     return data.split(b'\0', 1)[0].decode('ascii', errors='replace')
@@ -162,7 +168,7 @@ class FrameV2IPSinkSdp(FrameBase):
         if ((dev := self.remote_device) is None):
             return
         if ((status := self.status) is not None):
-            dev.on_mxr_update(status)
+            dev.on_mxr_update(SinkSdpReport(status, self.timestamp))
         elif ((page := self.description_page) is not None):
             dev.on_mxr_update(page)
 

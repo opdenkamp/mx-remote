@@ -117,7 +117,7 @@ from ..proto.FrameV2IPDeviceConfiguration import FrameV2IPDeviceConfiguration
 from ..proto.FrameV2IPPowerSave import FrameV2IPPowerSave
 from ..proto.FrameV2IPOsdSync import FrameV2IPOsdSync, OsdMessageReport, OSD_KIND_MESSAGE_REQUEST, OSD_KIND_MESSAGE_SET
 from ..proto.FrameV2IPPrivacy import FrameV2IPPrivacy
-from ..proto.FrameV2IPSinkSdp import (FrameV2IPSinkSdp, SdpDescriptionPage, SDP_DESCRIPTION_PROTOCOL, SDP_PAGE_TIMEOUT,
+from ..proto.FrameV2IPSinkSdp import (FrameV2IPSinkSdp, SdpDescriptionPage, SinkSdpReport, SDP_DESCRIPTION_PROTOCOL, SDP_PAGE_TIMEOUT,
                                       SDP_REQUEST, SDP_REQUEST_DESCRIPTION, SDP_SCREEN, SDP_STOP)
 from ..proto.FrameV2IPTestcard import (FrameV2IPTestcard, TESTCARD_REQUEST, TESTCARD_SET,
                                        TESTCARD_PART_PATTERN, TESTCARD_PART_TONE, TESTCARD_PART_SYNC)
@@ -232,6 +232,7 @@ class Device(DeviceBase):
 		self._unit_status:UnitStatus|None = None
 		self._v2ip_testcard:OneIPTestcard|None = None
 		self._v2ip_sink_sdp:OneIPSinkSdp|None = None
+		self._v2ip_sink_sdp_received:float|None = None
 		self._v2ip_sink_description:str|None = None
 		# The pages of a description the output is still sending: its whole
 		# length, the bytes received so far from offset 0, and when the last
@@ -1430,10 +1431,11 @@ class Device(DeviceBase):
 				self._osd_message = data.message
 				self.callbacks.on_osd_message_changed(self, data.message)
 				self.call_callbacks()
-		elif isinstance(data, OneIPSinkSdp):
-			changed = (self._v2ip_sink_sdp != data)
-			self._v2ip_sink_sdp = data
-			if not data.active:
+		elif isinstance(data, SinkSdpReport):
+			self._v2ip_sink_sdp_received = data.at
+			changed = (self._v2ip_sink_sdp != data.status)
+			self._v2ip_sink_sdp = data.status
+			if not data.status.active:
 				# A description is reported when a stream starts, so one that
 				# has stopped leaves none behind it.
 				self._v2ip_sink_description_pages = None
@@ -2733,6 +2735,11 @@ class Device(DeviceBase):
 	@override
 	def oneip_sink_sdp(self) -> OneIPSinkSdp|None:
 		return self._v2ip_sink_sdp
+
+	@property
+	@override
+	def oneip_sink_sdp_received(self) -> float|None:
+		return self._v2ip_sink_sdp_received
 
 	async def play_oneip_sdp(self, sdp:str) -> bool:
 		'''Have this OneIP output play the stream a session description describes.

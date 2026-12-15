@@ -489,6 +489,7 @@ await sink.request_oneip_sink_sdp()     # report now
 await sink.stop_oneip_sdp()
 
 print(sink.oneip_sink_sdp)   # None until the output has reported
+print(sink.oneip_sink_sdp_received)   # when it last reported, a repeat included
 ```
 
 An output takes these only from its mesh controller or a management

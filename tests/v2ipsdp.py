@@ -16,6 +16,7 @@ that goes out.
 '''
 
 import asyncio, os, struct, sys, logging
+from datetime import timedelta
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 logging.disable(logging.CRITICAL)
 import mx_remote
@@ -77,6 +78,21 @@ assert ctrl.oneip_sink_sdp is None and out.oneip_sink_sdp == s, 'a command was r
 rx(uid(0x10), 0x52, report(uid(0x10))[:20 + 16])
 assert out.oneip_sink_sdp.port == 5004 and out.oneip_sink_sdp.name == '', out.oneip_sink_sdp
 print('ignored     : a command is not a report; a short report reads as far as it goes')
+
+# Every report is timed, one that changes nothing included, and the time
+# outlives the output going offline.
+timed = hello(uid(0x12), 0x2E, DeviceFeature.ONEIP_SINK)
+assert timed.oneip_sink_sdp_received is None, 'timed before any report'
+rx(uid(0x12), 0x52, report(uid(0x12)), when=100.0)
+assert timed.oneip_sink_sdp_received == 100.0, timed.oneip_sink_sdp_received
+rx(uid(0x12), 0x52, report(uid(0x12)), when=160.0)
+assert timed.oneip_sink_sdp_received == 160.0, 'an unchanged report was not timed'
+rx(uid(0x11), 0x52, uid(0x12) + bytes([2, 0, 0, 0]), when=170.0)
+assert timed.oneip_sink_sdp_received == 160.0, 'a command to the output was timed as its report'
+timed._last_ping -= timedelta(days=1)
+timed.check_online()
+assert not timed.online and timed.oneip_sink_sdp_received == 160.0, 'going offline dropped the time'
+print('received    : every report is timed, an unchanged one too, and kept while offline')
 
 # ------------------------------------------------------------------- writing
 sent.clear()
