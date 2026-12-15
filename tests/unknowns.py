@@ -101,5 +101,17 @@ assert reading.format is None and reading.format_value == 0x0102, reading.format
 assert reading.width == 1920, 'an unnamed value must not cost the rest of the block'
 print('0x3F   : unknown reason/format ->', reading.reason, '/', reading.format)
 
+# An HDMI input's remote-control type is the high nibble of byte 4, so 9 to 15
+# are no RCType. The record is still taken, and the type reads as None.
+def input_rc(nibble):
+    rec = bytearray(bay(0, 0, 0, 'In 1')); rec[4] = nibble << 4
+    mx.process_frame(time.time(), create_mxr_frame(UID, 0x02, bytes(rec)), ADDR)
+    return mx.get_by_uid(MxrDeviceUid(UID)).get_by_portnum(0)
+inp = input_rc(1)
+assert inp.is_hdmi and inp.rc_type == mx_remote.RCType.CEC, inp.rc_type
+inp = input_rc(15)
+assert inp.rc_type is None, inp.rc_type
+print('0x02   : unknown rc type ->', inp.rc_type)
+
 print()
 print('ALL OK')

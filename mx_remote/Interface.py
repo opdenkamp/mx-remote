@@ -1538,7 +1538,8 @@ class BayBase(ABC):
     @property
     @abstractmethod
     def rc_type(self) -> RCType|None:
-        pass
+        '''How an HDMI input's source is controlled; None for any other bay,
+        and for a type this library does not name.'''
 
     @abstractmethod
     async def set_name(self, name:str) -> bool:

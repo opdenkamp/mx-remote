@@ -503,7 +503,9 @@ class Bay(BayBase):
             return owner.rc_type
         if not self.is_hdmi or not self.is_input:
             return None
-        return RCType(self._rc_type)
+        # the wire field is 4 bits, and a type this build does not name is
+        # None, as RCType has no UNKNOWN.
+        return decode_enum(RCType, self._rc_type)
 
     @rc_type.setter
     def rc_type(self, val:int) -> None:
