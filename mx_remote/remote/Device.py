@@ -110,7 +110,7 @@ from ..proto.Constants import (MXR_PROTOCOL_VERSION_SLOW_HELLO, PROXY_ANNOUNCE_W
                               ONEIP_PTP_DOMAIN_MAX, ONEIP_SDP_MAX, OneIPPowerSaveLevel, OneIPPtpFlag, OneIPPtpMode, UnitCommandFlag,
                               UnitCommandKind, UnitFlag, ONEIP_SOURCE_FILTER_MAX, MXR_RC_STATUS_MAX,
                               MXR_RC_STATUS_NAME_LEN, RCType)
-from ..proto.FrameUnitCommand import FrameUnitCommand
+from ..proto.FrameUnitCommand import AMP_UNIT_PROTOCOL, FrameUnitCommand
 from ..proto.FrameV2IPAudio import AUDIO_LAYOUT_SINCE, AUDIO_REPORT_GUARD, AudioEndpointImpl, FrameV2IPAudio
 from ..proto.FrameAmpDolbySettings import AMP_DOLBY_MODE_MAX, FrameAmpDolbySettings
 from ..proto.FrameV2IPDeviceConfiguration import FrameV2IPDeviceConfiguration
@@ -209,6 +209,7 @@ class Device(DeviceBase):
 		self._online = True
 		self._have_config = False
 		self._dolby_settings:AmpDolbySettings|None = None
+		self._amp_volume_backup:bool|None = None
 		self._network:dict[int, NetworkPortStatus] = {}
 		self._v2ip_sources:OneIPStreamSourcesList|None = None
 		# Source records by their position in the sender's list. A paged list
@@ -1254,6 +1255,30 @@ class Device(DeviceBase):
 			_LOGGER.debug(f"dolby settings changed {self}: mode={settings.mode} upmix={settings.pcm_upmix} dolby detected={settings.dolby_detected} upmix active={settings.pcm_upmix_active}")
 			self.callbacks.on_amp_dolby_settings_changed(self, settings)
 			self.call_callbacks()
+
+	@property
+	@override
+	def amp_volume_backup(self) -> bool|None:
+		return self._amp_volume_backup
+
+	def on_amp_volume_backup(self, enabled:bool) -> None:
+		'''Take the volume backup this amplifier reported or was set to.'''
+		if (self._amp_volume_backup == enabled):
+			return
+		self._amp_volume_backup = enabled
+		self.callbacks.on_amp_volume_backup_changed(self, enabled)
+		self.call_callbacks()
+
+	def takes_amp_unit_commands(self, what:str) -> bool:
+		'''Whether this is an amplifier taking AMP_TEST_TONE and
+		AMP_VOLUME_BACKUP, logging why not as refusing what.'''
+		if not self.is_amp:
+			_LOGGER.warning(f"not sending {what} to {self}: not an amplifier")
+			return False
+		if (self.protocol < AMP_UNIT_PROTOCOL):
+			_LOGGER.warning(f"not sending {what} to {self}: it predates test tones and volume backup")
+			return False
+		return True
 
 	def _check_config_complete(self) -> None:
 		# A device that went offline is described again once it is back: one
@@ -2608,6 +2633,23 @@ class Device(DeviceBase):
 		held.mode = mode
 		held.pcm_upmix = bool(pcm_upmix)
 		self.dolby_settings = held
+		return True
+
+	async def set_amp_volume_backup(self, enabled:bool) -> bool:
+		'''Set whether this amplifier restores its volumes on startup. It takes
+		the request from management only, and reports its own setting within a
+		second; amp_volume_backup reads the new one once the frame is away.
+
+		Refused unless this is an amplifier on protocol 0x39 or later, as an
+		older one ignores the request.'''
+		if not self.takes_amp_unit_commands('a volume backup'):
+			return False
+		flags = UnitCommandFlag.VOLUME_BACKUP_ON if enabled else UnitCommandFlag(0)
+		frame = FrameUnitCommand.construct(mxr=self.registry, target=self, command=UnitCommandKind.AMP_VOLUME_BACKUP,
+		                                   flags=flags)
+		if (frame is None) or (self.registry.transmit(frame.frame, to=self) != len(frame.frame)):
+			return False
+		self.on_amp_volume_backup(bool(enabled))
 		return True
 
 	async def request_oneip_testcard(self) -> bool:

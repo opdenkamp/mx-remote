@@ -73,6 +73,7 @@ Available callback methods:
 | `on_rc_type_changed` | remote control type changed |
 | `on_amp_zone_settings_changed` | amplifier zone settings changed |
 | `on_amp_dolby_settings_changed` | amplifier Dolby settings changed |
+| `on_amp_volume_backup_changed` | whether an amplifier restores its volumes on startup changed |
 | `on_third_party_message` | another application sent a message under its vendor id |
 | `on_mesh_operation` | a device sent a mesh operation other than a membership or controller report |
 | `on_port_metadata_changed` | the port metadata this client holds changed |

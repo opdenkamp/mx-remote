@@ -12,7 +12,7 @@ import socket
 import struct
 from typing import Any, Callable
 from ..compat import override
-from ..proto.Constants import MxrSignalType, BayStatusMask, BayFeaturesMask, EdidProfile, RCType, RCAction, RCKey, decode_enum
+from ..proto.Constants import AmpTestTone, MxrSignalType, BayStatusMask, BayFeaturesMask, EdidProfile, RCType, RCAction, RCKey, decode_enum
 from ..proto.BayConfig import BayConfig
 from ..proto.Data import VolumeMuteStatus
 from ..proto.FrameV2IPSourceSwitch import FrameV2IPSourceSwitch
@@ -21,7 +21,8 @@ from ..proto.V2IPConfig import OneIPAudioFormat
 from ..proto.FrameEDIDProfile import FrameEDIDProfile
 from ..proto.FrameBayHide import FrameBayHide
 from ..proto.FrameSetName import FrameSetName, stored_name
-from ..proto.FrameUnitCommand import FrameUnitCommand, UNIT_LINK_NAME_LEN, UNIT_LINK_PROTOCOL
+from ..proto.FrameUnitCommand import (FrameUnitCommand, AMP_TEST_TONE_BAY_MAX, AMP_TEST_TONE_MIN_SECONDS,
+                                     AMP_TEST_TONE_STOP, UNIT_LINK_NAME_LEN, UNIT_LINK_PROTOCOL)
 from ..proto.FrameRCAction import FrameRCAction
 from ..proto.FrameTXRCKey import FrameTXRCKey
 from ..proto.FrameVolumeSet import FrameVolumeSet
@@ -1202,6 +1203,48 @@ class Bay(BayBase):
         if (frame is None):
             return False
         return self.device.registry.transmit(frame.frame, to=self.device) == len(frame.frame)
+
+    @override
+    async def play_amp_test_tone(self, tone:AmpTestTone, seconds:int) -> bool:
+        '''Play a test tone on this amplifier output for seconds, replacing any
+        tone playing there. The amplifier unmutes a muted output for the tone
+        and mutes it again after. Nothing answers the request, and the
+        amplifier takes it from management only.
+
+        Refused for a tone AmpTestTone does not name, and for seconds outside 2
+        to 255: the amplifier may not time a shorter tone, so stop_amp_test_tone()
+        ends one early. Refused as well unless this is one of output bays 0 to
+        7 of an amplifier on protocol 0x39 or later, as an older one ignores
+        it.'''
+        if isinstance(tone, bool) or not isinstance(tone, int) or (tone not in AmpTestTone._value2member_map_):
+            _LOGGER.warning(f"not playing {tone!r} on {self}: not a test tone")
+            return False
+        if not isinstance(seconds, int) or not (AMP_TEST_TONE_MIN_SECONDS <= seconds <= 0xFF):
+            _LOGGER.warning(f"not playing a test tone on {self} for {seconds!r} s: a tone lasts "
+                            f"{AMP_TEST_TONE_MIN_SECONDS} to 255 s")
+            return False
+        return self._send_amp_test_tone(int(tone), seconds)
+
+    @override
+    async def stop_amp_test_tone(self) -> bool:
+        '''Stop the test tone on this amplifier output, on the terms of
+        play_amp_test_tone().'''
+        return self._send_amp_test_tone(AMP_TEST_TONE_STOP, 0)
+
+    def _send_amp_test_tone(self, tone:int, seconds:int) -> bool:
+        '''The one send behind play_amp_test_tone() and stop_amp_test_tone().'''
+        device = self.device
+        if not device.takes_amp_unit_commands('a test tone'): # pyright: ignore[reportAttributeAccessIssue]
+            return False
+        if not self.is_output or not (0 <= self.bay <= AMP_TEST_TONE_BAY_MAX):
+            _LOGGER.warning(f"not sending a test tone to {self}: the amplifier plays them on output bays "
+                            f"0 to {AMP_TEST_TONE_BAY_MAX}")
+            return False
+        frame = FrameUnitCommand.construct_amp_test_tone(mxr=device.registry, target=device, bay=self.bay,
+                                                         tone=tone, seconds=seconds)
+        if (frame is None):
+            return False
+        return device.registry.transmit(frame.frame, to=device) == len(frame.frame)
 
     @override
     async def set_name(self, name:str) -> bool:

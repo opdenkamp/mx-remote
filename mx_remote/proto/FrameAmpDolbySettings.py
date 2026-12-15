@@ -9,6 +9,7 @@
 from .FrameBase import FrameBase
 from .FrameHeader import FrameHeader
 from ..Interface import DeviceBase, DeviceRegistry, AmpDolbySettings
+from .FrameUnitCommand import AMP_UNIT_PROTOCOL
 from ..Uid import MxrDeviceUid
 import logging
 
@@ -74,6 +75,24 @@ class FrameAmpDolbySettings(FrameBase):
             return None
         return ((payload & 0x4) != 0)
 
+    @property
+    def volume_backup(self) -> bool|None:
+        '''Whether the amplifier restores its volumes on startup: bit 3, set
+        only in an amplifier's own report, and the amplifier's only from
+        AMP_UNIT_PROTOCOL. A request addressed to it leaves the bit clear, and
+        the amplifier ignores it there.'''
+        payload = self.payload_u8(17)
+        device = self.target_device
+        if (payload is None) or not self.reported or (device is None) or (device.protocol < AMP_UNIT_PROTOCOL):
+            return None
+        return ((payload & 0x8) != 0)
+
+    @property
+    def reported(self) -> bool:
+        '''Whether this is the amplifier's own report, which names no target,
+        rather than a request addressed to it.'''
+        return (self.target_uid is None) or self.target_uid.empty
+
     def as_settings(self) -> AmpDolbySettings:
         '''Convert parsed frame data to an AmpDolbySettings object.'''
         settings = AmpDolbySettings()
@@ -88,6 +107,8 @@ class FrameAmpDolbySettings(FrameBase):
         device = self.target_device
         if device is not None:
             device.dolby_settings = self.as_settings()
+            if ((backup := self.volume_backup) is not None) and hasattr(device, 'on_amp_volume_backup'):
+                device.on_amp_volume_backup(backup)
 
     def __str__(self) -> str:
         return f"amp dolby settings {self.target_device}: mode={self.dolby_mode} upmix={self.pcm_upmix} dolby detected={self.dolby_detected} upmix active={self.pcm_upmix_active}"

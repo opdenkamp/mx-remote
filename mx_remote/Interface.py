@@ -1512,6 +1512,14 @@ class BayBase(ABC):
     async def set_route(self, source:'BayBase|None') -> bool:
         '''route an input of this output's own device to it, or nothing with None'''
 
+    @abstractmethod
+    async def play_amp_test_tone(self, tone:AmpTestTone, seconds:int) -> bool:
+        '''play a test tone on this amplifier output for seconds'''
+
+    @abstractmethod
+    async def stop_amp_test_tone(self) -> bool:
+        '''stop the test tone on this amplifier output'''
+
     @property
     @abstractmethod
     def encoder_disabled(self) -> bool:
@@ -4225,6 +4233,12 @@ class DeviceBase(ABC):
 
     @property
     @abstractmethod
+    def amp_volume_backup(self) -> bool|None:
+        '''Whether this amplifier restores its volumes on startup, None until
+        it reports it in its Dolby settings, which it does from protocol 0x39.'''
+
+    @property
+    @abstractmethod
     def oneip_firmware_versions(self) -> dict[FirmwareType,FirmwareVersion]|None:
         '''OneIP video processor firmware versions'''
 
@@ -4462,6 +4476,10 @@ class DeviceBase(ABC):
     @abstractmethod
     async def set_amp_dolby_settings(self, mode:int, pcm_upmix:bool) -> bool:
         '''set this amplifier's Dolby mode and whether it up-mixes PCM'''
+
+    @abstractmethod
+    async def set_amp_volume_backup(self, enabled:bool) -> bool:
+        '''set whether this amplifier restores its volumes on startup'''
 
     @abstractmethod
     async def request_oneip_testcard(self) -> bool:
@@ -5294,6 +5312,11 @@ class MxrCallbacks:
     def on_amp_dolby_settings_changed(self, device:DeviceBase, settings:AmpDolbySettings) -> None:
         ''' called when amp dolby settings were changed '''
         _LOGGER.debug(f"{device} dolby settings changed")
+        self.on_device_update(device)
+
+    def on_amp_volume_backup_changed(self, device:DeviceBase, enabled:bool) -> None:
+        ''' called when an amp's volume backup, restoring its volumes on startup, changed '''
+        _LOGGER.debug(f"{device} volume backup {'on' if enabled else 'off'}")
         self.on_device_update(device)
 
     def on_mesh_operation(self, dev:DeviceBase, operation:MeshOperationMessage) -> None:

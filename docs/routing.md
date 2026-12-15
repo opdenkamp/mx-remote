@@ -51,6 +51,24 @@ await amp.set_amp_dolby_settings(mode=1, pcm_upmix=True)
   until the amplifier has reported `dolby_settings`, which only a ProAmp8 v1
   does, and for any other mode.
 
+From protocol 0x39 an amplifier also plays test tones on its zones and keeps
+a volume backup, again from management only:
+
+```python
+await zone.play_amp_test_tone(mx_remote.AmpTestTone.BOTH_NOISE, seconds=10)
+await zone.stop_amp_test_tone()
+
+await amp.set_amp_volume_backup(True)   # restore the volumes on startup
+print(amp.amp_volume_backup)            # None until the amplifier reports it
+```
+
+- **Tones.** A tone lasts 2 to 255 s, since the amplifier may not time a
+  shorter one; `stop_amp_test_tone` ends one early. It plays on output bays 0
+  to 7; bay 8, the subwoofer zone, is refused. A muted zone is unmuted for the
+  tone and muted again after.
+- **Older amplifiers.** Both requests are refused below protocol 0x39, since
+  an older amplifier ignores them.
+
 ---
 
 [Documentation index](README.md) | [Project README](https://github.com/opdenkamp/mx-remote#readme)

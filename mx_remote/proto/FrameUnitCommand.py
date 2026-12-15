@@ -28,6 +28,18 @@ UNIT_LINK_NAME_LEN = 17
 '''Bytes of each name a LINK carries, NUL-padded.'''
 UNIT_LINK_PROTOCOL = 0x38
 '''The protocol from which a device takes a LINK; an older one ignores it.'''
+AMP_UNIT_PROTOCOL = 0x39
+'''The protocol from which an amplifier takes AMP_TEST_TONE and
+AMP_VOLUME_BACKUP, and reports its volume backup in its Dolby settings. An
+older amplifier ignores both commands.'''
+AMP_TEST_TONE_BAY_MAX = 7
+'''The highest output bay number an amplifier plays a test tone on. Bay 8 is
+the subwoofer zone, which it refuses.'''
+AMP_TEST_TONE_MIN_SECONDS = 2
+'''The shortest test tone an amplifier times: a shorter one may play on until
+it is stopped.'''
+AMP_TEST_TONE_STOP = 0xFF
+'''The tone that stops a test tone.'''
 
 class FrameUnitCommand(FrameBase):
     '''A command for one unit.'''
@@ -51,6 +63,17 @@ class FrameUnitCommand(FrameBase):
         payload = target.remote_id.byte_value + bytes([int(UnitCommandKind.LINK), 0, 0, 0, int(output), bay])
         for name in (linked_serial, linked_bay):
             payload += name.encode()[:UNIT_LINK_NAME_LEN - 1].ljust(UNIT_LINK_NAME_LEN, b'\0')
+        return FrameBase.construct_base(target=target, mxr=mxr, opcode=0x50, payload=payload)
+
+    @staticmethod
+    def construct_amp_test_tone(mxr:DeviceRegistry, target:DeviceBase, bay:int, tone:int,
+                                seconds:int) -> FrameBase|None:
+        '''Build an AMP_TEST_TONE for target: the 20-byte command, then the
+        output's bay number at 20, the tone at 21, its length in seconds at 22
+        and a reserved byte, 24 in all. AMP_TEST_TONE_STOP or 0 seconds stops
+        it.'''
+        payload = target.remote_id.byte_value + bytes([int(UnitCommandKind.AMP_TEST_TONE), 0, 0, 0,
+                                                       bay, tone, seconds, 0])
         return FrameBase.construct_base(target=target, mxr=mxr, opcode=0x50, payload=payload)
 
     @cached_property

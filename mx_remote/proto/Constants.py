@@ -846,6 +846,19 @@ class UnitCommandKind(IntEnum):
 	LINK                    = 5
 	'''Link one of the unit's bays to a bay of another device, or clear its
 	link.'''
+	AMP_TEST_TONE           = 6
+	'''Play a test tone on one of an amplifier's outputs, or stop it.'''
+	AMP_VOLUME_BACKUP       = 7
+	'''Set whether an amplifier restores its volumes on startup.'''
+
+class AmpTestTone(IntEnum):
+	'''What an amplifier's test tone plays, and on which channels.'''
+	LEFT_TONE   = 0
+	RIGHT_TONE  = 1
+	LEFT_NOISE  = 2
+	RIGHT_NOISE = 3
+	BOTH_TONE   = 4
+	BOTH_NOISE  = 5
 
 class UnitCommandFlag(IntFlag):
 	'''The flags of a unit command.'''
@@ -859,6 +872,9 @@ class UnitCommandFlag(IntFlag):
 	stops it.'''
 	LOCATE_TIMED = (1 << 3)
 	'''With LOCATE: locate it for 30 s.'''
+	VOLUME_BACKUP_ON = (1 << 4)
+	'''With AMP_VOLUME_BACKUP: restore the volumes on startup. Clear, the
+	amplifier does not.'''
 
 UNIT_MAX_TEMPERATURES = 6
 """The most temperature sensors a unit reports."""
