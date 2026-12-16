@@ -4,7 +4,7 @@
 ## author: Lars Op den Kamp (lars@opdenkamp-it.nl)  ##
 ## copyright (c) 2021-2026 Op den Kamp IT Solutions ##
 ######################################################
-'''A unit's AES67 export (0x43 sub 7 and 8, features entry type 6).
+'''A unit's AES67 export (0x43 sub 7, 8 and 9, features entry type 6).
 
 The export is reported in an entry about the device itself, id 0xFF: flags at
 8 and the play-out offset at 12. Every other byte of that entry is poisoned, so
@@ -25,9 +25,9 @@ ADDR = ('192.0.2.9', 8812)
 mx = mx_remote.Remote(open_connection=False)
 mx._uid = bytes(range(0x20, 0x30))
 
-# EXPORT, FLOW and CLEAR, written out so a wrong constant in the library cannot
-# agree with itself here.
-EXPORT, FLOW, CLEAR = 1 << 0, 1 << 1, 1 << 2
+# The flags, written out so a wrong constant in the library cannot agree with
+# itself here.
+EXPORT, FLOW, CLEAR, OUTPUT, SUPPORTED = 1 << 0, 1 << 1, 1 << 2, 1 << 3, 1 << 4
 
 def uid(n):
     return bytes([n]) * 16
@@ -93,6 +93,14 @@ rx(uid(0x10), 0x43, tree(uid(0x10), (EXPORT, 0), entry_id=1))
 assert dev.audio_endpoints.aes67 is None, 'an AES67 entry about an endpoint was taken as the device\'s'
 print('reading     : unnamed bits kept; only the entry about the device itself')
 
+# Either mark exports the flow, and only while it goes out unencrypted.
+for flags, exported in ((EXPORT | CLEAR, True), (OUTPUT | CLEAR, True), (EXPORT | OUTPUT | CLEAR, True),
+                        (OUTPUT, False), (EXPORT, False), (FLOW | CLEAR, False),
+                        (SUPPORTED | FLOW | CLEAR, False)):
+    e = mx_remote.Aes67Export(flags=mx_remote.Aes67Flag(flags), offset_us=0)
+    assert e.exported is exported, f'{flags:#07b}'
+print('reading     : exported is either mark, and clear')
+
 # A command another management application sends caches nothing: the unit
 # reports its endpoints again once it has acted.
 rx(uid(0x10), 0x43, tree(uid(0x10), (0, 0)))
@@ -108,16 +116,16 @@ class Warnings(logging.Handler):
 warned = Warnings()
 logging.getLogger('mx_remote').addHandler(warned)
 logging.disable(logging.NOTSET)
-for sub in (7, 8):
+for sub in (7, 8, 9):
     rx(MANAGER, 0x43, struct.pack('<H', sub) + bytes(2) + uid(0x10) + struct.pack('<HHI', 0xFF, 0, 1000))
     assert dev.audio_endpoints.aes67 == mx_remote.Aes67Export(flags=mx_remote.Aes67Flag(0), offset_us=0), sub
 logging.disable(logging.CRITICAL)
 logging.getLogger('mx_remote').removeHandler(warned)
 assert warned.records == [], [r.getMessage() for r in warned.records]
 from mx_remote.proto.Factory import process_mxr_frame
-for sub, says in ((7, ': 1'), (8, ': 1000 us')):
+for sub, says in ((7, ': 1'), (8, ': 1000 us'), (9, ': 1')):
     f = process_mxr_frame(mx, 0.0, create_mxr_frame(MANAGER, 0x43, struct.pack('<H', sub) + bytes(2) + uid(0x10)
-                                                    + struct.pack('<HHI', 0xFF, 0, {7: 1, 8: 1000}[sub])), ADDR)
+                                                    + struct.pack('<HHI', 0xFF, 0, {7: 1, 8: 1000, 9: 1}[sub])), ADDR)
     assert str(f).startswith('audio AES67') and str(f).endswith(says), str(f)
 print('reading     : a command another application sends caches nothing, quietly')
 
@@ -174,5 +182,28 @@ call(dev.set_aes67_export(True))
 rx(uid(0x10), 0x43, tree(uid(0x10), (0, 0)), at=0.0)
 assert int(dev.audio_endpoints.aes67.flags) == EXPORT, 'a report from before the command undid the mark'
 print('export      : unmarked, and a stale report ignored')
+
+# The mesh controller's mark goes only to a unit that reports it takes it.
+older = hello(0x13)
+rx(uid(0x13), 0x43, tree(uid(0x13), (EXPORT, 0)))
+refused(older.set_aes67_output_export(True), 'output export to a unit without OUTPUT_EXPORT_SUPPORTED')
+refused(without.set_aes67_output_export(True), 'output export to a unit that reports no export')
+refused(unreported.set_aes67_output_export(True), 'output export to a unit that reported no endpoints')
+assert call(older.set_aes67_export(True)) is True, 'the installer\'s mark needs no OUTPUT_EXPORT_SUPPORTED'
+
+newer = hello(0x14)
+rx(uid(0x14), 0x43, tree(uid(0x14), (SUPPORTED | EXPORT, 0)))
+n = len(calls)
+assert call(newer.set_aes67_output_export(True)) is True
+p = sent[-1][24:]
+assert len(p) == 28, len(p)
+assert p[:4] == bytes([9, 0, 0, 0]), 'the AES67_OUTPUT_EXPORT sub-opcode'
+assert p[4:20] == uid(0x14)
+assert p[20:28] == bytes([0xFF, 0, 0, 0, 1, 0, 0, 0]), p[20:28].hex()
+assert int(newer.audio_endpoints.aes67.flags) == SUPPORTED | OUTPUT | EXPORT, 'the mark was not held'
+assert call(newer.set_aes67_output_export(False)) is True
+assert sent[-1][24 + 24:] == bytes(4), 'clear'
+assert int(newer.audio_endpoints.aes67.flags) == SUPPORTED | EXPORT, 'the clear was not held, or took EXPORT'
+print('output      : sub-opcode 9, only where supported, held beside EXPORT')
 
 print('ALL OK')

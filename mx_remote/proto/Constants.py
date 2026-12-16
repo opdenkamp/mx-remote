@@ -338,11 +338,19 @@ class OneIPVideoProcessorFeature(IntFlag):
 class Aes67Flag(IntFlag):
 	'''The state of a unit's AES67 export, as Aes67Export reports it.'''
 	EXPORT = (1 << 0)
-	'''A management application marked the unit's AES67 flow for export.'''
+	'''The installer marked the unit's AES67 flow for export: a setting the
+	unit keeps across reboots.'''
 	FLOW   = (1 << 1)
 	'''The unit's AES67 flow is running.'''
 	CLEAR  = (1 << 2)
-	'''The flow goes out unencrypted now.'''
+	'''The flow goes out unencrypted now. Set only with FLOW, while EXPORT or
+	OUTPUT_EXPORT is, and where the source's SDP privacy allows it.'''
+	OUTPUT_EXPORT = (1 << 3)
+	'''The mesh controller marked the flow for export. The unit holds this
+	mark in memory only, and drops it on a reboot or when its mesh controller
+	changes.'''
+	OUTPUT_EXPORT_SUPPORTED = (1 << 4)
+	'''The unit takes the mesh controller's mark, OUTPUT_EXPORT.'''
 
 AES67_OFFSET_DEFAULT_US = 4000
 """The play-out offset a unit uses for its AES67 flow when none is set, in
@@ -404,7 +412,7 @@ class OneIPDeviceSetting(IntFlag):
 	AES67              = (1 << 17)
 	'''Sends the source's audio as an AES67 flow, where the source allows. A
 	unit encrypting its streams encrypts this flow too, unless it is marked for
-	export with Device.set_aes67_export().'''
+	export with Device.set_aes67_export() or set_aes67_output_export().'''
 	POWER_SAVE_LEVEL   = (1 << 18)
 	'''The level the device powers down to in power save. A device picks it
 	itself: the level that saves the most while its input and display can

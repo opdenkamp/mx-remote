@@ -2554,8 +2554,9 @@ class Device(DeviceBase):
 		return True
 
 	async def set_aes67_export(self, export:bool) -> bool:
-		'''Mark or unmark this unit's AES67 flow for export, which has the unit
-		send it unencrypted for receivers outside the mesh, such as Dante and
+		'''Set or clear the installer's export mark on this unit's AES67 flow,
+		Aes67Flag.EXPORT, a setting the unit keeps across reboots. A marked flow
+		goes out unencrypted for receivers outside the mesh, such as Dante and
 		Ravenna. A unit takes it only from a management application, and the
 		flow goes out unencrypted only once it reports Aes67Flag.CLEAR as well.
 
@@ -2568,6 +2569,28 @@ class Device(DeviceBase):
 			return False
 		flags = (held.flags | Aes67Flag.EXPORT) if export else (held.flags & ~Aes67Flag.EXPORT)
 		frame = FrameV2IPAudio.construct_aes67_export(mxr=self.registry, target=self.remote_id, export=export)
+		return self._send_aes67(frame, replace(held, flags=Aes67Flag(flags)))
+
+	async def set_aes67_output_export(self, export:bool) -> bool:
+		'''Set or clear the mesh controller's export mark on this unit's AES67
+		flow, Aes67Flag.OUTPUT_EXPORT. It sits beside the installer's mark that
+		set_aes67_export() switches, and either one exports the flow. The unit
+		takes it only from a management application, holds it in memory only,
+		and drops it on a reboot or when its mesh controller changes.
+
+		Refused as set_aes67_export() is, and unless the unit's export reports
+		Aes67Flag.OUTPUT_EXPORT_SUPPORTED: a unit without it ignores the
+		command. Once the frame is away, that export reads the new mark until
+		the unit reports its endpoints again.
+		'''
+		if ((held := self._aes67_export('marking')) is None):
+			return False
+		if not (held.flags & Aes67Flag.OUTPUT_EXPORT_SUPPORTED):
+			_LOGGER.warning(f"not marking the AES67 flow of {self} for output export: it does not take that mark")
+			return False
+		mark = Aes67Flag.OUTPUT_EXPORT
+		flags = (held.flags | mark) if export else (held.flags & ~mark)
+		frame = FrameV2IPAudio.construct_aes67_output_export(mxr=self.registry, target=self.remote_id, export=export)
 		return self._send_aes67(frame, replace(held, flags=Aes67Flag(flags)))
 
 	async def set_aes67_offset(self, offset_us:int) -> bool:

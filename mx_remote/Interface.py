@@ -973,10 +973,11 @@ class Aes67Export:
 
     @property
     def exported(self) -> bool:
-        '''Whether the flow is marked and goes out unencrypted: the only state
-        in which a receiver outside the mesh can play it.'''
-        both = Aes67Flag.EXPORT | Aes67Flag.CLEAR
-        return (self.flags & both) == both
+        '''Whether the flow is marked, by the installer or the mesh controller,
+        and goes out unencrypted: the only state in which a receiver outside
+        the mesh can play it.'''
+        marked = self.flags & (Aes67Flag.EXPORT | Aes67Flag.OUTPUT_EXPORT)
+        return bool(marked) and bool(self.flags & Aes67Flag.CLEAR)
 
 class AudioEndpoints:
     def __init__(self, legacy_layout:bool|None=None, address:OneIPStreamSource|None=None,
@@ -4469,6 +4470,10 @@ class DeviceBase(ABC):
     @abstractmethod
     async def set_aes67_export(self, export:bool) -> bool:
         '''mark or unmark this unit's AES67 flow for export, unencrypted'''
+
+    @abstractmethod
+    async def set_aes67_output_export(self, export:bool) -> bool:
+        '''set or clear the mesh controller's export mark on this unit's AES67 flow'''
 
     @abstractmethod
     async def set_aes67_offset(self, offset_us:int) -> bool:

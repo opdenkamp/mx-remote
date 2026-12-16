@@ -39,29 +39,40 @@ taken, as `time.time()` read it.
 
 ### AES67 export
 
-A unit encrypting its streams encrypts its AES67 flow too, unless a management
-application marks the flow for export: then the unit sends it unencrypted, for
-receivers outside the mesh such as Dante and Ravenna. A unit with the feature
-reports its export in `device.audio_endpoints.aes67`, an `Aes67Export`:
+A unit encrypting its streams encrypts its AES67 flow too, unless the flow is
+marked for export: then the unit sends it unencrypted, for receivers outside
+the mesh such as Dante and Ravenna. A flow has two marks, and either one
+exports it:
+
+- the installer's, `Aes67Flag.EXPORT`: a setting the unit keeps across reboots;
+- the mesh controller's, `Aes67Flag.OUTPUT_EXPORT`: held in memory only, and
+  dropped on a reboot or when the unit's mesh controller changes.
+
+A unit with the feature reports its export in `device.audio_endpoints.aes67`,
+an `Aes67Export`:
 
 ```python
 export = device.audio_endpoints.aes67
 print(export.flags, export.offset_us, export.exported)
 
-await device.set_aes67_export(True)
-await device.set_aes67_offset(5000)    # play-out offset in microseconds
+await device.set_aes67_export(True)          # the installer's mark
+await device.set_aes67_output_export(True)   # the mesh controller's mark
+await device.set_aes67_offset(5000)         # play-out offset in microseconds
 ```
 
-- `flags`: `Aes67Flag.EXPORT` while it is marked, `FLOW` while the flow runs,
-  and `CLEAR` while it goes out unencrypted.
-- `exported`: marked and unencrypted, the only state in which a receiver
-  outside the mesh can play the flow.
+- `flags`: `EXPORT` and `OUTPUT_EXPORT` for the marks, `FLOW` while the flow
+  runs, `CLEAR` while it goes out unencrypted, and `OUTPUT_EXPORT_SUPPORTED`
+  when the unit takes the mesh controller's mark.
+- `exported`: marked either way and unencrypted, the only state in which a
+  receiver outside the mesh can play the flow.
 - `offset_us`: 0 for the unit's default of `AES67_OFFSET_DEFAULT_US` (4000);
   the offsets a unit takes are 0 and 1000 to 20000.
 
-Both commands are refused for a unit that reports no export, which a unit
-without the feature never does. Once the frame is away, `aes67` reads the new
-value until the unit reports its endpoints again.
+Every command is refused for a unit that reports no export, which a unit
+without the feature never does. `set_aes67_output_export` is also refused
+unless the export reports `OUTPUT_EXPORT_SUPPORTED`: older firmware ignores
+it. Once the frame is away, `aes67` reads the new value until the unit
+reports its endpoints again.
 
 ### What a command holds
 

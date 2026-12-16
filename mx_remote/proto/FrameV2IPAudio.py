@@ -53,6 +53,7 @@ class AudioCommandOpcode(IntEnum):
     LOCK = 6
     AES67_EXPORT = 7
     AES67_OFFSET = 8
+    AES67_OUTPUT_EXPORT = 9
 
 class AudioEntryType(IntEnum):
     '''Type discriminator for audio configuration entries.'''
@@ -820,7 +821,8 @@ class FrameV2IPAudio(FrameBase):
             return
         # An AES67 command caches nothing: the unit reports its endpoints again
         # once it has acted.
-        if self.opcode in (AudioCommandOpcode.AES67_EXPORT, AudioCommandOpcode.AES67_OFFSET):
+        if self.opcode in (AudioCommandOpcode.AES67_EXPORT, AudioCommandOpcode.AES67_OFFSET,
+                           AudioCommandOpcode.AES67_OUTPUT_EXPORT):
             return
         try:
             self._frame.process()
@@ -881,6 +883,14 @@ class FrameV2IPAudio(FrameBase):
         return FrameBase.construct_base(target=target, mxr=mxr, opcode=0x43, payload=body)
 
     @staticmethod
+    def construct_aes67_output_export(mxr:DeviceRegistry, target:MxrDeviceUid, export:bool) -> FrameBase|None:
+        '''Set or clear the mesh controller's export mark on the target's AES67
+        flow: sub-opcode 9 about the device itself.'''
+        body = _audio_cmd_header(AudioCommandOpcode.AES67_OUTPUT_EXPORT, target) \
+            + _pack_audio_param(V2IP_AUDIO_EP_ID_NONE, 1 if export else 0)
+        return FrameBase.construct_base(target=target, mxr=mxr, opcode=0x43, payload=body)
+
+    @staticmethod
     def construct_aes67_offset(mxr:DeviceRegistry, target:MxrDeviceUid, offset_us:int) -> FrameBase|None:
         '''Set the play-out offset the target announces for its AES67 flow:
         sub-opcode 8 about the device itself.'''
@@ -891,7 +901,7 @@ class FrameV2IPAudio(FrameBase):
     @cached_property
     def opcode(self) -> AudioCommandOpcode:
         val = self.payload_u16(idx=0)
-        if (val is None) or (val > AudioCommandOpcode.AES67_OFFSET.value):
+        if (val is None) or (val > AudioCommandOpcode.AES67_OUTPUT_EXPORT.value):
             return AudioCommandOpcode.UNKNOWN
         return AudioCommandOpcode(value=val)
 
@@ -905,6 +915,8 @@ class FrameV2IPAudio(FrameBase):
             return f"audio AES67 export of {self.uid}: {self.payload_u32(idx=24)}"
         if self.opcode == AudioCommandOpcode.AES67_OFFSET:
             return f"audio AES67 offset of {self.uid}: {self.payload_u32(idx=24)} us"
+        if self.opcode == AudioCommandOpcode.AES67_OUTPUT_EXPORT:
+            return f"audio AES67 output export of {self.uid}: {self.payload_u32(idx=24)}"
         try:
             return str(self._frame)
         except Exception as e:
