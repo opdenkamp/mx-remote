@@ -298,6 +298,20 @@ assert l.joined and l.address == NEW and w.status[-1] == (ProxyStatus.JOINED, 60
 assert l.transmit(HELLO_INNER) and w.sent[-1][1] == NEW, 'frames still go to the old address'
 print('address     : a new one is joined, and used only once proven')
 
+# ---- not joined, as after the controller's factory reset put its uplink on a
+# new DHCP address with a new key: the refusal at the new address is reported
+l, w = link()
+nonces.append(ND)
+l.tick(0.0)
+l.tick(10.0)
+assert w.status == [(ProxyStatus.NO_ANSWER, None)]
+nonces.append(ND)
+l.on_passive(uplink_hello(), NEW, 11.0)
+assert w.sent[-1] == (JOIN, NEW), 'no join at the address the hello came from'
+l.on_datagram(result(ProxyStatus.BAD_PROOF), NEW, 11.5)
+assert w.status[-1] == (ProxyStatus.BAD_PROOF, None), 'a refusal at the new address was not reported'
+print('address     : while not joined, a refusal at a new address is reported')
+
 # ---- a Remote behind the proxy: relayed units carry the controller's address
 class Calls(mx_remote.MxrCallbacks):
     def __init__(self):

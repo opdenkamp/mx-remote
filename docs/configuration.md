@@ -121,7 +121,9 @@ class MyCallbacks(mx_remote.MxrCallbacks):
 - The mesh endpoints are opened to listen only, for the controller's own
   uplink hello under the pinned `uplink_uid`. One from a new address, as after
   a new DHCP lease, starts a join there; the session moves only once the
-  controller proved the key at that address.
+  controller proved the key at that address. While no session holds, that
+  join's answers are reported too: a factory reset puts the controller on
+  DHCP with a new driver key, which then shows as `BAD_PROOF`.
 - `mx.proxy.mesh_uid` names the controller among the mesh's devices, where it
   is a dedicated controller (`dev.dedicated_controller`).
 

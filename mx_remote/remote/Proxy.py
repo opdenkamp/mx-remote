@@ -197,7 +197,9 @@ class _Join:
     nc:bytes|None = None
     reports:bool = True
     '''Whether its outcome is reported: a join to the controller's own
-    address. One to an address a hello only claims is tried quietly.'''
+    address, or one to an address its hello came from while no session
+    holds, as after the controller's address changed. One a hello starts
+    while a session holds is tried quietly.'''
 
 class ProxyLink:
     '''A client's session with a controller's driver proxy, without a socket.
@@ -416,7 +418,7 @@ class ProxyLink:
                 return p[at:at + 16].split(b'\0', 1)[0].decode('ascii', 'replace')
             self.name, self.serial, self.version = text(2), text(18), text(34)
         if (address != self.address) and (self._join is None) and self._may_join(address, now):
-            self._begin(address, now, reports=False)
+            self._begin(address, now, reports=not self.joined)
 
 class _ProxySocket(asyncio.DatagramProtocol):
     '''The one socket on PROXY_PORT, which sends to the controller and takes
