@@ -2944,8 +2944,10 @@ class MeshOperationMessage:
     @classmethod
     def register_with_token(cls, unit:MxrDeviceUid, controller:MxrDeviceUid, token:int) -> 'MeshOperationMessage':
         """unit joins the mesh of controller, holding token as its membership
-        token. A unit already in that mesh takes it as a repeat and holds the
-        token."""
+        token. A unit already in that mesh takes it as a repeat. One already
+        holding another token may keep that one, depending on its firmware, so
+        answering every mismatched report with a fresh token can repeat
+        without end."""
         return cls(MeshOperation.REGISTER, unit, controller, token=_u32(token))
 
     @classmethod

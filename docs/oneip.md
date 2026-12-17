@@ -873,7 +873,9 @@ with its raw value.
 
 From protocol 0x35 a controller gives each unit a membership token on a
 register or promotion, and the unit reports it back, so a controller can tell
-its own member from one another controller took:
+its own member from one another controller took. A unit already holding
+another token may keep it on a repeated register, depending on its firmware,
+so answering every mismatched report with a fresh token can loop:
 
 ```python
 await mx.send_mesh_operation(MeshOperationMessage.register_with_token(unit.remote_id, mx.uid, token))
