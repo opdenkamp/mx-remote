@@ -124,6 +124,9 @@ class MyCallbacks(mx_remote.MxrCallbacks):
   controller proved the key at that address. While no session holds, that
   join's answers are reported too: a factory reset puts the controller on
   DHCP with a new driver key, which then shows as `BAD_PROOF`.
+- One process can join several controllers, a `Remote(proxy=...)` each. They
+  share one socket on UDP 8813, as every controller answers there, so they
+  must all use the same `local_ip`.
 - `mx.proxy.mesh_uid` names the controller among the mesh's devices, where it
   is a dedicated controller (`dev.dedicated_controller`).
 

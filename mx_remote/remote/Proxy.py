@@ -24,7 +24,8 @@ PROXY_PORT, so that no mx_remote multicast or broadcast reaches the uplink:
 
 ProxyLink keeps the session and touches no socket, so it runs on any clock and
 any transport. ProxyConnection puts it on the network:
-- the session, on PROXY_PORT;
+- the session, on PROXY_PORT, from a socket every connection in the process
+  shares;
 - a receive-only listen on the mesh endpoints, which hears the controller's
   uplink hello when its address changes.
 
@@ -421,17 +422,66 @@ class ProxyLink:
             self._begin(address, now, reports=not self.joined)
 
 class _ProxySocket(asyncio.DatagramProtocol):
-    '''The one socket on PROXY_PORT, which sends to the controller and takes
-    its answers: the controller answers the port a client sends from.'''
-    def __init__(self, owner:'ProxyConnection') -> None:
-        self._owner = owner
+    '''The socket on PROXY_PORT that every ProxyConnection in this process
+    shares. A controller sends everything to its client's PROXY_PORT, and the
+    kernel hands each unicast datagram to just one of the sockets bound there,
+    so a socket per connection would lose another controller's answers. Each
+    datagram goes to every connection; each link takes only its own
+    controller's.
+
+    For the same reason all of them bind one local address: a socket on a
+    specific address and one on 0.0.0.0 would split the datagrams again.'''
+    def __init__(self, key:tuple[str, int]) -> None:
+        self.key = key
+        self.owners:list['ProxyConnection'] = []
         self.transport:asyncio.DatagramTransport|None = None
+        self.ready = asyncio.Event()
+        '''Set once the bind succeeded or failed; transport says which.'''
 
     def connection_made(self, transport:asyncio.BaseTransport) -> None:
         self.transport = transport     # type: ignore[assignment]
 
     def datagram_received(self, data:bytes, addr:tuple[str, int]) -> None:
-        self._owner.on_proxy_datagram(data, addr)
+        for owner in list(self.owners):
+            owner.on_proxy_datagram(data, addr)
+
+    @staticmethod
+    async def acquire(owner:'ProxyConnection', key:tuple[str, int]) -> '_ProxySocket':
+        '''The shared socket on key's port, bound to key's address on first
+        use. Refused for another address while the socket is open.'''
+        shared = _SHARED.get(key[1])
+        if (shared is not None) and (shared.key != key):
+            raise OSError(f'the driver proxy socket on port {key[1]} is bound to {shared.key[0]}, '
+                          f'not {key[0]}: every proxy client in a process uses one local address')
+        if (shared is None):
+            shared = _SHARED[key[1]] = _ProxySocket(key)
+            try:
+                await asyncio.get_running_loop().create_datagram_endpoint(lambda: shared, local_addr=key,
+                                                                          reuse_port=True)
+            except Exception:
+                del _SHARED[key[1]]
+                raise
+            finally:
+                shared.ready.set()
+        else:
+            await shared.ready.wait()
+            if (shared.transport is None):
+                raise OSError(f'the driver proxy socket on {key[0]}:{key[1]} failed to open')
+        shared.owners.append(owner)
+        return shared
+
+    def release(self, owner:'ProxyConnection') -> None:
+        '''Drop owner, closing the socket after the last.'''
+        if owner in self.owners:
+            self.owners.remove(owner)
+        if not self.owners:
+            if (_SHARED.get(self.key[1]) is self):
+                del _SHARED[self.key[1]]
+            if (self.transport is not None):
+                self.transport.close()
+
+_SHARED:dict[int, _ProxySocket] = {}
+'''The shared proxy socket of each local port.'''
 
 class ProxyConnection:
     '''The transport of a client joined to a controller's driver proxy, in
@@ -479,12 +529,8 @@ class ProxyConnection:
         '''Open the proxy socket and the listen on the mesh endpoints, then
         start joining.'''
         from .ConnectionAsync import arrival_for
-        loop = asyncio.get_running_loop()
         try:
-            _, protocol = await loop.create_datagram_endpoint(lambda: _ProxySocket(self),
-                                                              local_addr=(self._local_ip or '0.0.0.0', self._port),
-                                                              reuse_port=True)
-            self._socket = protocol
+            self._socket = await _ProxySocket.acquire(self, (self._local_ip or '0.0.0.0', self._port))
             arrival = arrival_for(self._local_ip)
             for endpoint in self._listen:
                 endpoint.arrival = arrival
@@ -536,8 +582,8 @@ class ProxyConnection:
             self.link.leave()
         for endpoint in self._listen:
             endpoint.close()
-        if (self._socket is not None) and (self._socket.transport is not None):
-            self._socket.transport.close()
+        if (self._socket is not None):
+            self._socket.release(self)
         self._socket = None
         self._closed = True
 

@@ -404,15 +404,17 @@ mx._probe_once()
 assert calls.status[-1] == (ProxyStatus.LEASE_EXPIRED, None), 'the probe loop does not expire the lease'
 print('probe       : the probe loop expires a silent session')
 
-# ---- over real sockets: the one socket on the proxy port takes the answers
-# to what it sends. A controller on 127.0.0.2 answers with the published frames.
+# ---- over real sockets: the socket on the proxy port takes the answers to
+# what it sends. Controllers on 127.0.0.2 to .5 answer with the published
+# frames, each to its client's proxy port as a controller does; four clients
+# in one process each join their own.
 import socket
-async def loopback():
+async def loopback(ctrl_ip):
     port = 18813
     ctrl = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    ctrl.bind(('127.0.0.2', port))
-    ctrl.settimeout(3)
-    cfg = ProxyConfig(controller='127.0.0.2', key=K, uplink_uid=UC, port=port)
+    ctrl.bind((ctrl_ip, port))
+    ctrl.settimeout(5)
+    cfg = ProxyConfig(controller=ctrl_ip, key=K, uplink_uid=UC, port=port)
     mx = mx_remote.Remote(open_connection=False, proxy=cfg)
     mx._uid = UD
     conn = ProxyConnection(callbacks=mx, config=cfg, local_ip='127.0.0.1')
@@ -447,7 +449,61 @@ async def loopback():
             break
     assert opened[1][24] == 5, 'no LEAVE on close'
     ctrl.close()
-asyncio.run(asyncio.wait_for(loopback(), 15))
-print('sockets     : joined over loopback, INFO taken, LEAVE on close')
+async def side_by_side():
+    await asyncio.gather(*(loopback(f'127.0.0.{n}') for n in range(2, 6)))
+async def another_address():
+    cfg = ProxyConfig(controller='127.0.0.2', key=K, uplink_uid=UC, port=18813)
+    def client(local_ip):
+        mx = mx_remote.Remote(open_connection=False, proxy=cfg)
+        mx._uid = UD
+        mx.conn = ProxyConnection(callbacks=mx, config=cfg, local_ip=local_ip)
+        nonces.append(ND)
+        return mx.conn
+    first = client('127.0.0.1')
+    await first.start_srv()
+    second = client(None)
+    try:
+        await second.start_srv()
+        raise AssertionError('a second local address on the proxy port was taken')
+    except OSError as e:
+        assert 'one local address' in str(e), e
+    first.close()
+    third = client(None)
+    await third.start_srv()
+    third.close()
+    # A bind that failed leaves nothing behind.
+    from mx_remote.remote.Proxy import _ProxySocket
+    try:
+        await _ProxySocket.acquire(object(), ('192.0.2.1', 18813))
+        raise AssertionError('bound an address no interface holds')
+    except OSError as e:
+        assert 'one local address' not in str(e), e
+    # Nor does it leave a socket to a client that waited on it.
+    tried = await asyncio.gather(*(_ProxySocket.acquire(object(), ('unresolvable.invalid', 18813)) for _ in range(2)),
+                                 return_exceptions=True)
+    assert all(isinstance(t, OSError) for t in tried), tried
+    # One client closing leaves the socket to the others.
+    ctrl = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    ctrl.bind(('127.0.0.2', 18813))
+    ctrl.settimeout(5)
+    a, b = client('127.0.0.1'), client('127.0.0.1')
+    await a.start_srv()
+    await b.start_srv()
+    a.close()
+    await asyncio.sleep(0.05)
+    ctrl.sendto(CHALLENGE, ('127.0.0.1', 18813))
+    loop = asyncio.get_running_loop()
+    def proof():
+        while True:
+            data, _ = ctrl.recvfrom(2048)
+            if data == PROOF:
+                return
+    await loop.run_in_executor(None, proof)
+    b.close()
+    ctrl.close()
+asyncio.run(asyncio.wait_for(another_address(), 15))
+print('sockets     : one local address per process, and the socket outlives a closed client')
+asyncio.run(asyncio.wait_for(side_by_side(), 30))
+print('sockets     : four joined side by side over loopback, INFO taken, LEAVE on close')
 
 print('ALL OK')
