@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from .ConnectionAsync import Announcer, ConnectionAsync
 from .Proxy import ProxyConfig, ProxyConnection, ProxyLink, proxy_available
 from .Auth import RemoteAuth
+from ..auth.frame import Signed, is_signed
 from ..auth.store import AuthStore
 from ..const import MXR_HELLO_INTERVAL_MIN, MXR_HELLO_INTERVAL_RAND, __version__
 from .Device import Device
@@ -1950,10 +1951,18 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
 
         While this client runs frame authentication, a signed frame is checked
         first and handled as it would have arrived unsigned; one it drops goes
-        no further. What it asks to send waits for on_datagram_received.'''
+        no further. What it asks to send waits for on_datagram_received.
+
+        Without it, this client reads a signed frame as a unit holding no mesh
+        key does: one that is not sealed is taken unverified, as if it had come
+        unsigned, and a sealed one is dropped.'''
         self._state_request = None
         try:
-            if ((engine := self.auth) is not None):
+            if ((engine := self.auth) is None):
+                if is_signed(data):
+                    if ((signed := Signed.parse(data)) is None) or ((data := signed.strip_unsealed()) is None):
+                        return
+            else:
                 verdict = engine.inbound(data, self.announced_protocol, timestamp, self._auth_outbox)
                 if (verdict.frame is None):
                     self._deliver_auth_events()

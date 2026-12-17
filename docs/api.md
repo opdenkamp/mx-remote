@@ -560,6 +560,10 @@ the keys, and `MxrCallbacks.on_auth()` reports what happens. Needs the
 `mx_remote[auth]` extra; refused with `proxy`. While frames are authenticated a
 payload is at most 1420 bytes.
 
+A client without `auth` reads the mesh as a unit holding no mesh key does: a
+signed frame that is not sealed is taken unverified, as if it came unsigned,
+and a sealed one is dropped.
+
 ```{eval-rst}
 .. autoclass:: mx_remote.remote.Auth.RemoteAuth
    :members:

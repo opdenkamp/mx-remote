@@ -705,6 +705,39 @@ def a_client_without_auth_runs_none():
     except AuthNotConfigured:
         pass
 
+@case
+def a_client_without_auth_reads_unsealed_signed_frames():
+    """A client without auth reads the mesh as a unit holding no mesh key: a
+    signed frame that is not sealed is taken as if unsigned, a sealed one or
+    one whose length does not match its trailer is dropped."""
+    from mx_remote.auth.crypto import EpochKeys
+    from mx_remote.auth.frame import sign
+    plain = mx_remote.Remote(open_connection=False)
+    plain._uid = uid_n(1)
+    keys = EpochKeys(bytes([0x42]) * 32)
+    def hello(n):
+        name = lambda t: t.encode() + bytes(16 - len(t))
+        frame = bytearray(create_mxr_frame(uid_n(n), 0x00, struct.pack('<H', 0x2B) + name('ONEIP') + name('P8SN1234')
+                                           + name('5.1.2') + struct.pack('<I', int(DeviceFeature.ONEIP_SINK))))
+        frame[2:4] = struct.pack('<H', 0x2B)
+        return bytes(frame)
+    plain.process_frame(1.0, sign(hello(20), keys, 7, 1, seal=False), ADDR)
+    assert plain.get_by_uid(MxrDeviceUid(uid_n(20))) is not None, 'a signed hello was not read'
+    plain.process_frame(1.0, sign(hello(21), keys, 7, 2, seal=True), ADDR)
+    assert plain.get_by_uid(MxrDeviceUid(uid_n(21))) is None, 'a sealed hello was read'
+    plain.process_frame(1.0, sign(hello(22), keys, 7, 3, seal=False)[:-1], ADDR)
+    assert plain.get_by_uid(MxrDeviceUid(uid_n(22))) is None, 'a signed hello of the wrong length was read'
+    plain.process_frame(1.0, hello(23), ADDR)
+    assert plain.get_by_uid(MxrDeviceUid(uid_n(23))) is not None, 'a plain hello was not read'
+    sealed_only = bytearray(hello(24))
+    sealed_only[2:4] = struct.pack('<H', 0x2B | 0x4000)
+    plain.process_frame(1.0, bytes(sealed_only), ADDR)
+    assert plain.get_by_uid(MxrDeviceUid(uid_n(24))) is None, 'a sealed flag without the signed flag was read'
+    flagged = sign(hello(25), keys, 7, 4, seal=False)
+    for n in range(4, 24 + 28):
+        plain.process_frame(1.0, flagged[:n], ADDR)
+    assert plain.get_by_uid(MxrDeviceUid(uid_n(25))) is None, 'a short signed frame was read'
+
 def carry(sender, to, shape, entries, pair_key):
     """One CARRY page from sender to to, locked under pair_key."""
     page, pages, seq = shape
