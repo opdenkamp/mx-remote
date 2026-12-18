@@ -22,7 +22,8 @@ from mx_remote.auth import cpace, msg
 from mx_remote.auth.claim import ClaimCode, PairFlags, PairingCode, PairKey
 from mx_remote.auth.crypto import EpochKeys, KeyPair, auth_key_id, pake_tag
 from mx_remote.auth.engine import (
-    CONTROLLER_SILENT, DROP, JOINS_MAX, JOIN_LISTED, JOIN_REJECTED, MOVE_LIFE, PAIRING_ATTEMPTS, PAIRING_LOCK,
+    CONTROLLER_SILENT, DROP, JOINS_MAX, JOIN_LISTED, KEYS_LOST_HOLD, Keyed, KeysFound, KeysLost, KeysLostMark,
+    Unkeyed, JOIN_REJECTED, MOVE_LIFE, PAIRING_ATTEMPTS, PAIRING_LOCK,
     PAKE_RUNS_MAX, PAKE_RUN_LIFE, PINNED_JOIN_AFTER_REGISTER, PRESENCE_AFTER, RELEASE_WITHIN, SUCCESSION_AFTER,
     Changed, Engine, HandedOver, JoinFrom, JoinHeard, JoinRequested, KeyAcked, MoveGrant, MoveReplied, MoveRequested,
     PakeAgreed, PubkeyNotJoined, PubkeyReceived, StaleEpoch, WrongCode)
@@ -481,6 +482,163 @@ def a_plain_frame_from_a_keyed_member():
         assert passed(m.receive(auth(OTHER, bytes([op, 0, 0, 0])))) == (False, False), op
     assert dropped(m.receive(ping(OTHER)))
     assert m.engine.plain_frames(OTHER, m.now) == (1, 0)
+
+# ---- lost keys ----
+
+def key_controller(mode=AuthMode.SIGNING):
+    '''A controller of the keys over the member list [CTRL, ME, OTHER], heard
+    nothing from since it started at 0.0.'''
+    m = Member.paired(Controller(), mode)
+    m.become_key_controller()
+    m.engine.take_events()
+    return m
+
+def by_design_ops():
+    return [op for op in range(AuthOp.CARRY + 1) if op not in (AuthOp.RESPONSE, AuthOp.KEY_ACK)]
+
+@case
+def a_keyed_peer_sending_plain_after_a_quiet_minute_lost_its_keys():
+    m = key_controller()
+    m.receive(ping(OTHER))
+    m.receive(hello(OTHER))
+    assert m.engine.keys_lost(OTHER) is None, 'the first minute counts from the start'
+    m.later(PRESENCE_AFTER)
+    for op in by_design_ops():
+        m.receive(auth(OTHER, bytes([op, 0, 0, 0])))
+    assert m.engine.keys_lost(OTHER) is None, 'plain by design'
+    assert m.engine.take_events() == []
+
+    m.receive(hello(OTHER))
+    assert m.engine.take_events() == [KeysLost(OTHER)]
+    assert m.engine.keys_lost(OTHER) == KeysLostMark(PRESENCE_AFTER, PRESENCE_AFTER)
+    m.later(5)
+    m.receive(ping(OTHER))
+    assert m.engine.take_events() == []
+    assert m.engine.keys_lost(OTHER) == KeysLostMark(PRESENCE_AFTER, PRESENCE_AFTER + 5)
+    assert m.engine.keys_lost_peers() == [(OTHER, KeysLostMark(PRESENCE_AFTER, PRESENCE_AFTER + 5))]
+    assert m.engine.keys_lost(STRANGER) is None
+    m.receive(ping(CTRL))
+    assert [u for u, _ in m.engine.keys_lost_peers()] == [CTRL, OTHER], 'by uid'
+    m.engine.take_events()
+    m.later(KEYS_LOST_HOLD)
+    m.engine.tick(m.now)
+    assert m.engine.take_events() == [KeysFound(CTRL), KeysFound(OTHER)], 'by uid'
+
+@case
+def a_foreign_key_id_from_a_keyed_peer_marks_it():
+    '''An unsealed frame under a key id this controller does not hold is
+    handled as plain.'''
+    m = key_controller()
+    m.later(PRESENCE_AFTER)
+    m.receive(Controller().signed(ping(OTHER), fill(0x77)))
+    assert KeysLost(OTHER) in m.engine.take_events()
+
+@case
+def only_the_controller_of_the_keys_marks_and_only_while_keyed():
+    member = Member.paired(Controller(), AuthMode.SIGNING)
+    off = key_controller(AuthMode.OFF)
+    for m in (member, off):
+        m.later(PRESENCE_AFTER)
+        m.receive(hello(OTHER))
+        m.receive(ping(OTHER))
+        assert m.engine.keys_lost_peers() == []
+
+@case
+def a_verified_frame_clears_the_lost_keys_mark():
+    m = key_controller()
+    m.later(PRESENCE_AFTER)
+    m.receive(ping(OTHER))
+    m.engine.take_events()
+    m.learn_from(Controller(), OTHER)
+    assert KeysFound(OTHER) in m.engine.take_events()
+    assert m.engine.keys_lost(OTHER) is None
+
+@case
+def a_lost_keys_mark_lapses_two_minutes_after_its_last_plain_frame():
+    m = key_controller()
+    m.later(PRESENCE_AFTER)
+    m.receive(ping(OTHER))
+    m.later(60)
+    m.receive(ping(OTHER))
+    m.engine.take_events()
+    m.later(KEYS_LOST_HOLD - 1)
+    m.engine.tick(m.now)
+    assert m.engine.take_events() == []
+    m.later(1)
+    m.engine.tick(m.now)
+    assert m.engine.take_events() == [KeysFound(OTHER)]
+    assert m.engine.keys_lost_peers() == []
+
+@case
+def a_repaired_or_removed_peer_is_cleared():
+    for members in (lambda ms: [(u, fill(0x53) if (u == OTHER) else p) for u, p in ms],
+                    lambda ms: [(u, p) for u, p in ms if (u != OTHER)]):
+        m = key_controller()
+        m.later(PRESENCE_AFTER)
+        m.receive(ping(OTHER))
+        m.engine.tick(m.now)
+        m.engine.take_events()
+        rec = copy.deepcopy(m.engine.rec)
+        rec.members = members(rec.members)
+        m.engine.set_record(rec)
+        m.engine.tick(m.now)
+        assert KeysFound(OTHER) in m.engine.take_events()
+        assert m.engine.keys_lost(OTHER) is None
+
+def unkeyed_member():
+    '''An unpinned unit following CTRL, with a frame CTRL signed under a key it
+    does not hold.'''
+    m = Member()
+    m.engine.set_mesh_controller(CTRL)
+    return m, Controller().signed(ping(CTRL), MESH_KEY)
+
+@case
+def an_unpinned_unit_is_unkeyed_by_its_mesh_controllers_signed_frame():
+    m, signed = unkeyed_member()
+    m.receive(Controller().signed(ping(STRANGER), MESH_KEY))
+    assert m.engine.unkeyed() is None, 'not its mesh controller'
+    m.receive(signed)
+    assert m.engine.take_events() == [Unkeyed(CTRL)]
+    m.later(5)
+    m.receive(signed)
+    assert m.engine.take_events() == []
+    assert m.engine.unkeyed() == KeysLostMark(0.0, 5.0)
+
+    pinned = Member.paired(Controller(), AuthMode.SIGNING)
+    pinned.engine.set_mesh_controller(CTRL)
+    pinned.receive(Controller().signed(ping(CTRL), fill(0x77)))
+    assert pinned.engine.unkeyed() is None, 'pinned'
+
+@case
+def the_unkeyed_mark_clears():
+    m, signed = unkeyed_member()
+    m.receive(signed)
+    m.engine.set_mesh_controller(CTRL)
+    assert m.engine.unkeyed() is not None, 'the same controller'
+    m.engine.set_mesh_controller(OTHER)
+    assert m.engine.take_events() == [Unkeyed(CTRL), Keyed()]
+
+    m, signed = unkeyed_member()
+    m.receive(signed)
+    m.engine.set_mesh_controller(ZERO)
+    assert m.engine.take_events() == [Unkeyed(CTRL), Keyed()]
+
+    m, signed = unkeyed_member()
+    m.receive(signed)
+    m.later(KEYS_LOST_HOLD - 1)
+    m.engine.tick(m.now)
+    assert m.engine.unkeyed() is not None
+    m.later(1)
+    m.engine.tick(m.now)
+    assert m.engine.take_events() == [Unkeyed(CTRL), Keyed()]
+
+    m, signed = unkeyed_member()
+    m.receive(signed)
+    rec = copy.deepcopy(m.engine.rec)
+    rec.pin = Pin(CTRL, fill(0x51), fill(0x01))
+    m.engine.set_record(rec)
+    m.engine.tick(m.now)
+    assert [e for e in m.engine.take_events() if not isinstance(e, Changed)] == [Unkeyed(CTRL), Keyed()]
 
 def mesh_op(op, target):
     p = bytearray([op, 0, 0, 0]) + target

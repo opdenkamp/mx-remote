@@ -107,7 +107,7 @@ _AUTH_OPCODE = 0x5A
 _AUTH_PROTOCOL = 0x37
 '''The protocol version a client running frame authentication announces, and
 the stamp of its 0x5A frames.'''
-_AUTH_UID_FIELDS = ('peer', 'unit', 'other_mesh')
+_AUTH_UID_FIELDS = ('peer', 'unit', 'other_mesh', 'controller')
 '''The fields of an AuthEvent that hold a uid.'''
 
 def _public_event(event:Any) -> Any:
@@ -586,9 +586,11 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
             controller = MxrDeviceUid(controller)
             if controller.empty:
                 controller = None
-        if (controller is None) and ((engine := self.auth) is not None):
-            # Leaving the mesh after its controller's UNREGISTER drops the keys.
-            engine.left_mesh(time.time())
+        if ((engine := self.auth) is not None):
+            if (controller is None):
+                # Leaving the mesh after its controller's UNREGISTER drops the keys.
+                engine.left_mesh(time.time())
+            engine.set_mesh_controller(bytes(16) if (controller is None) else controller.byte_value)
             self._deliver_auth_events()
         if (controller == self._mesh_controller):
             return
@@ -762,6 +764,9 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
             elif device.online:
                 self._reask(uid)
         self._check_controller_pulls(time.time())
+        if ((engine := self.auth) is not None):
+            engine.tick(time.time())
+            self._deliver_auth_events()
         self._metadata.check_index(self.uid, self._controls_mesh, time.time(), next_index_interval)
         self._metadata.check_long_name_push(self.uid, self._mesh_controller, time.time())
         self._send_metadata()

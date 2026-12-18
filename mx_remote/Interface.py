@@ -5470,7 +5470,7 @@ class MxrCallbacks:
         reports: one of the AuthEvent classes in mx_remote.auth.engine, such
         as Changed when the pin, keys, mode or member list changed, or
         PubkeyReceived, PakeAgreed and KeyAcked while pairing a unit. Its
-        uids (peer, unit, other_mesh) are MxrDeviceUid. '''
+        uids (peer, unit, other_mesh, controller) are MxrDeviceUid. '''
         pass
 
     def on_controller_hello_changed(self, dev:DeviceBase, hello:ControllerHello) -> None:

@@ -635,7 +635,8 @@ and a sealed one is dropped.
 .. automodule:: mx_remote.auth.engine
    :members: AuthEvent, Changed, KeyAcked, PubkeyReceived, PubkeyNotJoined, JoinRequested, JoinHeard,
       HandedOver, StaleEpoch, PakeAgreed, WrongCode, SessionLearnt, PeerHeard, MoveRequested, MoveReplied,
-      CarryReceived, PasswordSaltReceived, MoveGrant, CarryFrame
+      CarryReceived, PasswordSaltReceived, KeysLost, KeysFound, Unkeyed, Keyed, MoveGrant, CarryFrame,
+      KeysLostMark
 ```
 
 ## Names from before OneIP

@@ -21,7 +21,7 @@ from ..Uid import MxrDeviceUid
 
 if TYPE_CHECKING:
     from ..auth.claim import ClaimCode, PairFlags, PairKey, PairingCode, PasswordSalt
-    from ..auth.engine import CarryFrame, Engine, MoveGrant, Outbound
+    from ..auth.engine import CarryFrame, Engine, KeysLostMark, MoveGrant, Outbound
     from ..auth.login import MeshLogin
     from ..auth.preview import PreviewCipher
     from ..Interface import DeviceBase
@@ -172,6 +172,7 @@ class RemoteAuth:
 
     # Provided by Remote.
     uid_raw:bytes|None
+    _mesh_controller:MxrDeviceUid|None
     def _send_auth(self, payload:bytes, to:bytes) -> int: ...
     def _deliver_auth_events(self) -> None: ...
     def _auth_join_listed(self, uid:bytes) -> bool: ...
@@ -184,6 +185,8 @@ class RemoteAuth:
         if (self._auth_engine is None) and (self._auth_store is not None) and (self.uid_raw is not None):
             from ..auth.engine import Engine
             self._auth_engine = Engine(self._auth_store, self.uid_raw, time.time())
+            if (self._mesh_controller is not None):
+                self._auth_engine.set_mesh_controller(self._mesh_controller.byte_value)
         return self._auth_engine
 
     def _engine(self) -> 'Engine':
@@ -298,6 +301,28 @@ class RemoteAuth:
         sending plain has lost its key.'''
         e = self.auth
         return (0, 0) if (e is None) else e.plain_frames(_uid(peer), time.time())
+
+    def auth_keys_lost(self, peer:MxrDeviceUid) -> 'KeysLostMark|None':
+        '''Since when this controller of the keys takes peer as having lost the
+        mesh keys, as time.time(): a keyed peer that sends plain frames after a
+        minute without a verified one, which the mesh drops. None while it
+        does not, and always on a client that is not the controller of the
+        keys. KeysLost and KeysFound report each change.'''
+        e = self.auth
+        return None if (e is None) else e.keys_lost(_uid(peer))
+
+    def auth_keys_lost_peers(self) -> list[tuple[MxrDeviceUid, 'KeysLostMark']]:
+        '''Every peer auth_keys_lost() reports, with its mark, by uid.'''
+        e = self.auth
+        return [] if (e is None) else [(MxrDeviceUid(u), mark) for u, mark in e.keys_lost_peers()]
+
+    def auth_unkeyed(self) -> 'KeysLostMark|None':
+        '''Since when the mesh controller this unpinned client follows signs
+        under a key it does not hold, as time.time(): that controller still
+        keys this client and drops its plain frames. None while it does not.
+        Unkeyed and Keyed report each change.'''
+        e = self.auth
+        return None if (e is None) else e.unkeyed()
 
     # ---- the controller of the keys ----
 

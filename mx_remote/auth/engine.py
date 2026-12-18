@@ -32,7 +32,11 @@ OP_MESH_OPERATION = 0x3B
 
 PRESENCE_AFTER = 60.0
 '''How long a keyed member may go without a verified frame before its plain
-hello is taken again, for presence only.'''
+hello is taken again, for presence only, and before the controller of the keys
+takes its plain frames as a sign it lost the keys.'''
+KEYS_LOST_HOLD = 120.0
+'''How long a lost-keys or unkeyed mark lasts after the frame that last set
+it.'''
 SUCCESSION_AFTER = 600.0
 '''How long the pinned controller must be silent before a member takes a
 SUCCESSION.'''
@@ -79,6 +83,13 @@ MESH_REPLACE = 2
 MESH_PROMOTE = 5
 
 # ---- what the engine reports ----
+
+@dataclass(frozen=True)
+class KeysLostMark:
+    '''How long a unit's frames have said that keys are missing: the frame
+    that set the mark, and the latest that kept it.'''
+    since: float
+    last: float
 
 @dataclass(frozen=True)
 class MoveGrant:
@@ -192,6 +203,32 @@ class WrongCode(AuthEvent):
     is over: the installer may type it again, which starts a new run. Wrong
     codes and wrong passwords count towards one lock on the unit.'''
     peer: bytes
+
+@dataclass(frozen=True)
+class KeysLost(AuthEvent):
+    '''This controller of the keys took peer, a keyed peer, as having lost the
+    mesh keys: it sent a plain frame after a minute without a verified one, so
+    it stays offline while the mesh keys it. Engine.keys_lost() says since
+    when.'''
+    peer: bytes
+
+@dataclass(frozen=True)
+class KeysFound(AuthEvent):
+    '''The KeysLost mark on peer cleared: it sent a verified frame, sent no
+    plain frame for 2 minutes, left the member list or paired again.'''
+    peer: bytes
+
+@dataclass(frozen=True)
+class Unkeyed(AuthEvent):
+    '''This unpinned unit heard its mesh controller sign under a key it does
+    not hold: that controller still keys it, and drops its plain frames.
+    Engine.unkeyed() says since when.'''
+    controller: bytes
+
+@dataclass(frozen=True)
+class Keyed(AuthEvent):
+    '''The Unkeyed mark cleared: this unit pinned, follows another mesh
+    controller or none, or heard no such frame for 2 minutes.'''
 
 @dataclass(frozen=True)
 class SessionLearnt(AuthEvent):
@@ -398,6 +435,14 @@ class Engine:
         self._pinned_heard:float|None = None
         self._stale_reported:dict[tuple[bytes, int], float] = {}
         self._plain_counts:dict[bytes, _PlainCount] = {}
+        self._lost:dict[bytes, tuple[KeysLostMark, bytes|None]] = {}
+        '''The keyed peers this controller of the keys takes as having lost the
+        keys, with the public key each had in the member list then.'''
+        self._mesh_controller = ZERO_UID
+        '''The mesh controller this unit follows, all zero for none.'''
+        self._unkeyed:tuple[KeysLostMark, bytes]|None = None
+        '''Since when this unpinned unit's mesh controller signs under a key it
+        does not hold, and that controller.'''
         self._events:list[AuthEvent] = []
         self.verified_frames = 0
         '''How many received frames verified since this client started.'''
@@ -800,6 +845,8 @@ class Engine:
             return DROP
         keys = self._keys_for(signed.key_id)
         if (keys is None):
+            if (self.rec.pin is None) and (sender == self._mesh_controller):
+                self._mark_unkeyed(sender, now)
             if self._is_member(sender):
                 self._report_stale(sender, signed.key_id, now)
             if ((frame := signed.strip_unsealed()) is None):
@@ -860,6 +907,8 @@ class Engine:
     def _heard_verified(self, sender:bytes, now:float) -> None:
         self.verified_frames += 1
         self._last_verified[sender] = now
+        if (self._lost.pop(sender, None) is not None):
+            self._events.append(KeysFound(sender))
         if (self.rec.pin is not None) and (self.rec.pin.uid == sender):
             self._hear_pinned(now)
 
@@ -901,6 +950,8 @@ class Engine:
             and (frame[HEADER_LEN] not in (AuthOp.RESPONSE, AuthOp.KEY_ACK))
         if not plain_by_design and (opcode != OP_HELLO) and quiet:
             self._count_plain(sender, now)
+        if not plain_by_design and quiet and self.key_controller:
+            self._mark_lost(sender, now)
         if plain_by_design or ((opcode == OP_HELLO) and quiet):
             return Verdict(frame, authority=False)
         return DROP
@@ -926,6 +977,62 @@ class Engine:
         if (c is not None) and (c.hour + 1 == hour):
             return (0, c.this)
         return (0, 0)
+
+    def _mark_lost(self, peer:bytes, now:float) -> None:
+        held = self._lost.get(peer)
+        if (held is None):
+            self._lost[peer] = (KeysLostMark(now, now), self._member_public(peer))
+            self._events.append(KeysLost(peer))
+        else:
+            self._lost[peer] = (replace(held[0], last=now), held[1])
+
+    def _mark_unkeyed(self, controller:bytes, now:float) -> None:
+        if (self._unkeyed is None):
+            self._unkeyed = (KeysLostMark(now, now), controller)
+            self._events.append(Unkeyed(controller))
+        else:
+            self._unkeyed = (replace(self._unkeyed[0], last=now), controller)
+
+    def _clear_unkeyed(self) -> None:
+        if (self._unkeyed is not None):
+            self._unkeyed = None
+            self._events.append(Keyed())
+
+    def keys_lost(self, peer:bytes) -> KeysLostMark|None:
+        '''Since when this controller of the keys takes peer as having lost the
+        keys, None while it does not.'''
+        held = self._lost.get(peer)
+        return None if (held is None) else held[0]
+
+    def keys_lost_peers(self) -> list[tuple[bytes, KeysLostMark]]:
+        '''The keyed peers this controller of the keys takes as having lost the
+        keys, with since when, by uid.'''
+        return [(peer, held[0]) for peer, held in sorted(self._lost.items())]
+
+    def unkeyed(self) -> KeysLostMark|None:
+        '''Since when this unpinned unit's mesh controller signs under a key it
+        does not hold, None while it does not.'''
+        return None if (self._unkeyed is None) else self._unkeyed[0]
+
+    def set_mesh_controller(self, controller:bytes) -> None:
+        '''Follow controller as mesh controller, all zero for none. The Unkeyed
+        mark holds only while this unit follows the controller that set it.'''
+        self._mesh_controller = bytes(controller)
+        if (self._unkeyed is not None) and (self._unkeyed[1] != self._mesh_controller):
+            self._clear_unkeyed()
+
+    def tick(self, now:float) -> None:
+        '''Clear the marks that lapsed, once a second: a lost-keys mark after 2
+        minutes without a plain frame, or when its peer left the member list or
+        paired again; the unkeyed mark after 2 minutes without such a frame, or
+        once this unit pinned.'''
+        for peer, (mark, public) in sorted(self._lost.items()):
+            if ((now - mark.last) >= KEYS_LOST_HOLD) or (self._member_public(peer) != public):
+                del self._lost[peer]
+                self._events.append(KeysFound(peer))
+        if (self._unkeyed is not None) and \
+                ((self.rec.pin is not None) or ((now - self._unkeyed[0].last) >= KEYS_LOST_HOLD)):
+            self._clear_unkeyed()
 
     def _changes_my_membership(self, frame:bytes) -> bool:
         '''Rule 8: a plain mesh operation that would change this unit's

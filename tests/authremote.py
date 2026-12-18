@@ -22,8 +22,10 @@ from mx_remote.auth import cpace, msg
 from mx_remote.auth.claim import ClaimCode, PairFlags, PairingCode, PairingKind, PairKey
 from mx_remote.auth.crypto import KeyPair, auth_key_id, pake_tag
 from mx_remote.auth.engine import (CarryReceived, PasswordSaltReceived, SALTS_MAX, JoinHeard, JoinRequested, KeyAcked, MoveReplied, MoveRequested, PakeAgreed,
-                                   PeerHeard, PubkeyReceived, SessionLearnt, WrongCode, Changed)
-from mx_remote.auth.frame import Signed
+                                   PeerHeard, PubkeyReceived, SessionLearnt, WrongCode, Changed, Keyed, KeysLost, Unkeyed,
+                                   PRESENCE_AFTER)
+from mx_remote.auth.crypto import EpochKeys
+from mx_remote.auth.frame import Signed, sign
 from mx_remote.auth.msg import AUTH_OPCODE, AUTH_PROTOCOL, AuthOp
 from mx_remote.auth.store import AuthMode, AuthStore
 from mx_remote.proto.Constants import DeviceFeature, Endpoints
@@ -618,6 +620,47 @@ def an_unregistered_member_releases_its_keys():
     join = member.conn.frames
     assert auth_ops(join) == [(AuthOp.JOIN, False)], 'a plain JOIN'
     assert len(join[0]) == HEADER_LEN + 52
+
+@case
+def the_controller_of_the_keys_reports_a_peer_that_lost_its_keys():
+    ctrl, member = Unit(1), Unit(2)
+    ctrl.remote.auth_set_key_controller(KeyControllerState((1, MESH_KEY), AuthMode.SIGNING, [
+        (ctrl.uid, ctrl.remote.auth_public_key()), (member.uid, member.remote.auth_public_key())]))
+    ctrl.knows(member)
+    ctrl.events.take()
+    # A minute since this client started, and nothing verified from member.
+    ctrl.remote.auth._started -= PRESENCE_AFTER
+    ctrl.feed(create_mxr_frame(member.raw, 0x4A, b'\1\2\3'))
+    assert ctrl.events.take() == [KeysLost(member.uid)]
+    mark = ctrl.remote.auth_keys_lost(member.uid)
+    assert mark is not None
+    assert ctrl.remote.auth_keys_lost_peers() == [(member.uid, mark)]
+    assert isinstance(ctrl.remote.auth_keys_lost_peers()[0][0], MxrDeviceUid)
+
+@case
+def a_client_is_unkeyed_by_its_mesh_controller_until_it_pins():
+    ctrl, member = Unit(1), Unit(2)
+    # Followed before the uid loads, and so before the engine exists.
+    member.remote._uid = None
+    member.remote.set_mesh_controller(ctrl.uid)
+    member.remote._uid = uid_n(2)
+    member.knows(ctrl)
+    member.events.take()
+    signed = sign(create_mxr_frame(ctrl.raw, 0x4A, b'\1\2\3'), EpochKeys(MESH_KEY), 7, 1, False)
+    member.feed(signed)
+    assert member.events.take() == [Unkeyed(ctrl.uid)]
+    assert member.remote.auth_unkeyed() is not None
+
+    member.remote.set_mesh_controller(None)
+    assert member.events.take() == [Keyed()]
+    member.remote.set_mesh_controller(ctrl.uid)
+    member.feed(signed)
+    assert member.events.take() == [Unkeyed(ctrl.uid)]
+
+    member.remote.auth_pin_to(ctrl.uid, ctrl.remote.auth_public_key())
+    member.remote._probe_once()
+    assert member.events.take() == [Keyed()]
+    assert member.remote.auth_unkeyed() is None
 
 @case
 def a_move_is_approved_on_the_old_controller():
