@@ -268,9 +268,12 @@ class ProxyConfig:
 
     key_pair is this client's ProxyKeyPair, or its private key as 32 bytes or
     64 hex characters. controller_key is the controller's public key Pc, as
-    32 bytes or 64 hex characters: before pairing, the one its ANNOUNCE
-    carried and the user compared on the Drivers tab; after it, the pinned
-    one. A controller answering with another is never taken.
+    32 bytes or 64 hex characters, which this client pins: a controller
+    answering with another is never taken. Given, it is the one the user
+    accepted, as on_proxy_found reported it or as ProxyLink.controller_key
+    held it after an earlier pairing. None pins the key of the first approval
+    whose proof checks out; until then ProxyLink.controller_key shows the one
+    the controller's ANNOUNCE carries, for the user to compare.
 
     name, application, version and host are what the Drivers tab lists for a
     pairing request: name 1 to 32 UTF-8 bytes, application and host up to 32,
@@ -279,8 +282,8 @@ class ProxyConfig:
     controller:str
     uplink_uid:MxrDeviceUid|bytes|str
     key_pair:ProxyKeyPair|bytes|str = field(repr=False)
-    controller_key:bytes|str
-    name:str
+    controller_key:bytes|str|None = None
+    name:str = ''
     application:str = ''
     version:str = ''
     host:str = ''
@@ -291,7 +294,8 @@ class ProxyConfig:
             raise ImportError("a driver proxy client needs the mx_remote[proxy] extra (cryptography)")
         pair = self.key_pair if isinstance(self.key_pair, ProxyKeyPair) else ProxyKeyPair(self.key_pair)
         object.__setattr__(self, 'key_pair', pair)
-        object.__setattr__(self, 'controller_key', _key_bytes(self.controller_key, 'a controller public key'))
+        if (self.controller_key is not None):
+            object.__setattr__(self, 'controller_key', _key_bytes(self.controller_key, 'a controller public key'))
         object.__setattr__(self, 'uplink_uid', _proxy_uid(self.uplink_uid))
         for what, low, high in PAIR_FIELD_LIMITS:
             if ((error := pair_text_error(what, getattr(self, what), low, high)) is not None):
@@ -303,10 +307,9 @@ class ProxyConfig:
         return self.key_pair.fingerprint    # type: ignore[union-attr]
 
     @property
-    def controller_fingerprint(self) -> str:
-        '''The controller's fingerprint, for the user to compare with the one
-        its Drivers tab shows.'''
-        return proxy_fingerprint(self.controller_key)   # type: ignore[arg-type]
+    def controller_fingerprint(self) -> str|None:
+        '''The pinned controller key's fingerprint, None without one.'''
+        return None if (self.controller_key is None) else proxy_fingerprint(self.controller_key)  # type: ignore[arg-type]
 
 @dataclass
 class _Session:
@@ -365,9 +368,10 @@ class ProxyLink:
         if (self._ud == self._uc):
             raise ValueError("this client's uid is the controller's proxy uid")
         key_pair:ProxyKeyPair = config.key_pair   # type: ignore[assignment]
-        self.controller_key:bytes = config.controller_key   # type: ignore[assignment]
-        '''Pc, the pinned controller public key.'''
-        self._key = pair_key(key_pair, self.controller_key, self._ud, self._uc)
+        self._key_pair = key_pair
+        self._pinned:bytes|None = config.controller_key     # type: ignore[assignment]
+        self._announced:bytes|None = None
+        self._key = None if (self._pinned is None) else pair_key(key_pair, self._pinned, self._ud, self._uc)
         self._request = proxy_frame(self._ud, pair_request_payload(key_pair.public, config.name, config.application,
                                                                     config.version, config.host))
         self._send = send
@@ -383,8 +387,6 @@ class ProxyLink:
         '''The last pairing status reported, None before the first.'''
         self.fingerprint = key_pair.fingerprint
         '''This client's fingerprint.'''
-        self.controller_fingerprint = proxy_fingerprint(self.controller_key)
-        '''The pinned controller key's fingerprint.'''
         self.mesh_uid:MxrDeviceUid|None = None
         '''The controller's uid on its mesh, from INFO, None until it came.'''
         self.name:str|None = None
@@ -399,6 +401,25 @@ class ProxyLink:
     @property
     def joined(self) -> bool:
         return (self._session is not None)
+
+    @property
+    def pinned(self) -> bool:
+        '''Whether a controller key is pinned: given in ProxyConfig, or taken
+        from an approval.'''
+        return (self._pinned is not None)
+
+    @property
+    def controller_key(self) -> bytes|None:
+        '''Pc: the pinned controller public key, which the application keeps
+        for ProxyConfig.controller_key once pairing pinned it; else the one the
+        controller's last ANNOUNCE carried, to show; None before either.'''
+        return self._pinned if (self._pinned is not None) else self._announced
+
+    @property
+    def controller_fingerprint(self) -> str|None:
+        '''The fingerprint of controller_key, None without one.'''
+        key = self.controller_key
+        return None if (key is None) else proxy_fingerprint(key)
 
     @property
     def pairing(self) -> bool:
@@ -474,14 +495,24 @@ class ProxyLink:
         if (status == ProxyPairStatus.APPROVED):
             if (len(p) != (2 + PUBLIC_KEY_SIZE + PROOF_SIZE)):
                 return
-            if not hmac.compare_digest(p[2:2 + PUBLIC_KEY_SIZE], self.controller_key):
-                self._warn(ProxyStatus.KEY_MISMATCH)
-                return
+            pc = bytes(p[2:2 + PUBLIC_KEY_SIZE])
+            key = self._key
+            if (self._pinned is not None):
+                if not hmac.compare_digest(pc, self._pinned):
+                    self._warn(ProxyStatus.KEY_MISMATCH)
+                    return
+            else:
+                try:
+                    key = pair_key(self._key_pair, pc, self._ud, self._uc)
+                except ValueError:
+                    return
+            assert (key is not None)
             if not hmac.compare_digest(p[2 + PUBLIC_KEY_SIZE:2 + PUBLIC_KEY_SIZE + PROOF_SIZE],
-                                       paired_proof(self._key, self._ud, self._uc)):
+                                       paired_proof(key, self._ud, self._uc)):
                 # Unproven: nothing a host posing as the controller sends
                 # moves this client.
                 return
+            self._pinned, self._key = pc, key
             self._pairing = None
             self._set_pair_status(ProxyPairStatus.APPROVED)
             self._begin(address, now, reports=True)
@@ -547,6 +578,10 @@ class ProxyLink:
                 self._set_pair_status(ProxyPairStatus.NO_ANSWER)
             if not p.stopped:
                 self._ask(now)
+            return
+        if (self._key is None):
+            # Nothing to join with before an approval pinned a key.
+            self._start_pairing(now)
             return
         if (self._join is not None) and ((now - self._join.since) >= JOIN_TIMEOUT):
             self._fail(self._join, ProxyStatus.NO_ANSWER, now)
@@ -697,7 +732,7 @@ class ProxyLink:
             return
         if (self._pairing is not None):
             self.address = address
-        elif (self._join is None) and self._may_join(address, now):
+        elif (self._key is not None) and (self._join is None) and self._may_join(address, now):
             self._begin(address, now, reports=not self.joined)
 
     def _on_announce(self, p:bytes) -> None:
@@ -705,7 +740,10 @@ class ProxyLink:
             self._warn(ProxyStatus.CONTROLLER_TOO_OLD)
         elif (len(p) < (2 + PUBLIC_KEY_SIZE)):
             return
-        elif not hmac.compare_digest(p[2:2 + PUBLIC_KEY_SIZE], self.controller_key):
+        elif (self._pinned is None):
+            self._announced = bytes(p[2:2 + PUBLIC_KEY_SIZE])
+            self._warned = None
+        elif not hmac.compare_digest(p[2:2 + PUBLIC_KEY_SIZE], self._pinned):
             self._warn(ProxyStatus.KEY_MISMATCH)
         else:
             self._warned = None

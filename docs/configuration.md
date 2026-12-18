@@ -108,15 +108,19 @@ class Found(mx_remote.MxrCallbacks):
 ```
 
 The application makes the client's key pair once and keeps it, with the
-controller's public key once the user accepted it:
+controller's public key once it is pinned. `controller_key` is optional: left
+out, the client pins the key of the first approval whose proof checks out, and
+`mx.proxy.controller_key` holds it from then on, to store; before that it shows
+the key the controller's ANNOUNCE carries.
 
 ```python
 keys = mx_remote.ProxyKeyPair.generate()       # once; store keys.private.hex()
 keys = mx_remote.ProxyKeyPair(stored_private)  # on every later start
 
 config = mx_remote.ProxyConfig(controller="192.168.1.20", uplink_uid=uid, key_pair=keys,
-                               controller_key=public_key, name="Home Assistant",
-                               application="mx_remote", version=mx_remote.VERSION, host="ha")
+                               controller_key=stored_controller_key,   # None before pairing
+                               name="Home Assistant", application="mx_remote",
+                               version=mx_remote.VERSION, host="ha")
 mx = mx_remote.Remote(proxy=config, callbacks=MyCallbacks())
 await mx.start_async()
 ```
@@ -127,13 +131,16 @@ class MyCallbacks(mx_remote.MxrCallbacks):
         if status == mx_remote.ProxyPairStatus.WAITING:
             ...   # show both fingerprints: the user approves on the Drivers tab
                   # only if both match what it shows there
+        elif status == mx_remote.ProxyPairStatus.APPROVED:
+            ...   # store mx.proxy.controller_key for the next start
     def on_proxy_join_status(self, status, lease):
         if status == mx_remote.ProxyStatus.KEY_MISMATCH:
             ...   # the controller was reset or replaced, or a host poses as it
 ```
 
-- The client joins first. A controller holding no pairing for it answers
-  `NOT_PAIRED`, and it then asks to pair every 5 s, and every 60 s while the
+- With a `controller_key` the client joins first, and a controller holding no
+  pairing for it answers `NOT_PAIRED`; without one it pairs at once. It asks to
+  pair every 5 s, and every 60 s while the
   controller answers `REJECTED`, `PROXY_OFF` or `FULL`. It stops at
   `UNKNOWN_VERSION`, and after 10 minutes without approval (`EXPIRED`);
   `mx.proxy_pair()` asks again for another 10 minutes, as when the user retries.
@@ -143,7 +150,7 @@ class MyCallbacks(mx_remote.MxrCallbacks):
   controller: the user must compare both, this client's and the controller's,
   with the Drivers tab before approving. They are 16 hex digits in four groups.
 - The controller proves the pairing key in its approval and in every join, and
-  an approval is taken only for the pinned `controller_key`. Another key under
+  an approval is taken only for the pinned controller key. Another key under
   the pinned uid, in an ANNOUNCE or an approval, is reported as
   `KEY_MISMATCH` and never taken; an ANNOUNCE of another version as
   `CONTROLLER_TOO_OLD`.

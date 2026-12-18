@@ -425,7 +425,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         '''Called by the proxy connection on every change of pairing.'''
         link = self.proxy
         self.callbacks.on_proxy_pair_status(status, link.fingerprint if link else '',
-                                            link.controller_fingerprint if link else '')
+                                            link.controller_fingerprint if link else None)
 
     def proxy_pair(self) -> bool:
         '''Ask the controller of Remote(proxy=...) to pair again, for another

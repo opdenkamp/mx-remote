@@ -5434,21 +5434,24 @@ class MxrCallbacks:
         'address' relaying the mesh behind it, which a client pairs with and
         joins with Remote(proxy=...). 'public_key' is the controller's, for
         ProxyConfig.controller_key once the user compared its fingerprint
-        (mx_remote.remote.Proxy.proxy_fingerprint) with the Drivers tab's;
+        (mx_remote.proxy_fingerprint) with the Drivers tab's;
         None from a controller whose proxy version this library cannot pair
         with, which is too old. Called again when one that stopped announcing
         announces again. '''
         pass
 
     def on_proxy_pair_status(self, status:'ProxyPairStatus', fingerprint:str,
-                             controller_fingerprint:str) -> None:
+                             controller_fingerprint:str|None) -> None:
         ''' called, with Remote(proxy=...), on every change of pairing, which
-        starts when the controller answers a join NOT_PAIRED: 'status' as the
-        controller answered, or EXPIRED. 'fingerprint' is this client's and
-        'controller_fingerprint' the pinned controller key's, both for the user
-        to compare with the controller's Drivers tab, the only defence
+        starts when the controller answers a join NOT_PAIRED, or at once
+        without a pinned controller key: 'status' as the controller answered,
+        or as this client concluded. 'fingerprint' is this client's and
+        'controller_fingerprint' that of Remote.proxy.controller_key, the
+        pinned key or else the announced one, None before either; both for the
+        user to compare with the controller's Drivers tab, the only defence
         against a host posing as the controller. After APPROVED the client
-        joins. After EXPIRED and UNKNOWN_VERSION it stops asking until
+        joins, and Remote.proxy.controller_key holds the pinned key to keep.
+        After EXPIRED and UNKNOWN_VERSION it stops asking until
         Remote.proxy_pair(). '''
         pass
 

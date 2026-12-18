@@ -394,6 +394,7 @@ l.on_datagram(result(ProxyStatus.NOT_PAIRED), CTRL, 0.2)
 assert l.pairing and w.sent[-1] == (PAIR_REQUEST, CTRL), 'a NOT_PAIRED answering the PROOF does not pair'
 print('revoked     : NOT_PAIRED while joined or at PROOF pairs again with the same key pair')
 
+
 # ---- a join answered FULL is tried again after 60 s
 l, w = link()
 nonces.append(ND)
@@ -638,6 +639,41 @@ nonces.append(ND)
 l.on_datagram(APPROVED, NEW, 5.1)
 assert w.sent[-1] == (JOIN, NEW)
 print('address     : while not joined, a refusal at a new address is reported; pairing follows')
+
+# ---- no controller key given: pair at once, show the announced key, and pin
+# the key of the first approval whose proof checks out
+UNPINNED = ProxyConfig(controller=CTRL, uplink_uid=UC, key_pair=SD, name=TEXTS[0], application=TEXTS[1],
+                       version=TEXTS[2], host=TEXTS[3])
+assert UNPINNED.controller_key is None and UNPINNED.controller_fingerprint is None
+l, w = link(UNPINNED)
+assert not l.pinned and l.controller_key is None and l.controller_fingerprint is None
+l.on_passive(uplink_hello(), NEW, 0.0)
+assert w.sent == [], 'joined without a key'
+l.address = CTRL
+l.tick(0.0)
+assert w.sent == [(PAIR_REQUEST, CTRL)], 'no PAIR_REQUEST first without a key'
+l.on_passive(ANNOUNCE, CTRL, 0.5)
+assert l.controller_key == PC and l.controller_fingerprint == FINGERPRINTS[1] and not l.pinned, \
+    'the announced key is not shown'
+l.on_passive(announce(b'\x00\x02' + other), CTRL, 0.6)
+assert l.controller_key == other and w.status == [], 'an unpinned client reported another announced key'
+l.on_datagram(WAITING, CTRL, 1.0)
+l.on_datagram(ctl(b'\x09\x00' + other + mac(KP, b'paired' + UD + UC)), CTRL, 1.1)
+# A low-order key makes the agreement all zeros, so anyone could prove it.
+ZERO_KP = hkdf(bytes(32), PD + bytes(32), b'mxr-proxy-pair' + UD + UC)
+l.on_datagram(ctl(b'\x09\x00' + bytes(32) + mac(ZERO_KP, b'paired' + UD + UC)), CTRL, 1.1)
+l.on_datagram(APPROVED[:-1] + bytes([APPROVED[-1] ^ 1]), CTRL, 1.1)
+assert l.pairing and not l.pinned and w.pair == [ProxyPairStatus.WAITING], 'an unproven approval was taken'
+nonces.append(ND)
+l.on_datagram(APPROVED, CTRL, 1.2)
+assert l.pinned and l.controller_key == PC and w.pair[-1] == ProxyPairStatus.APPROVED and w.sent[-1] == (JOIN, CTRL)
+l.on_datagram(CHALLENGE, CTRL, 1.3)
+assert w.sent[-1] == (PROOF, CTRL)
+l.on_datagram(RESULT0, CTRL, 1.4)
+assert l.joined
+l.on_passive(announce(b'\x00\x02' + other), CTRL, 2.0)
+assert w.status[-1] == (ProxyStatus.KEY_MISMATCH, None) and l.controller_key == PC, 'the pin did not hold'
+print('unpinned    : pairs at once, shows the announced key, pins the proven approval\'s')
 
 # ---- a Remote behind the proxy: relayed units carry the controller's address
 class Calls(mx_remote.MxrCallbacks):

@@ -547,7 +547,7 @@ See [Behind a OneIP controller](configuration.md#behind-a-oneip-controller).
 .. autofunction:: mx_remote.proxy_fingerprint
 
 .. autoclass:: mx_remote.remote.Proxy.ProxyLink
-   :members: address, uplink_uid, controller_key, status, pair_status, pairing, lease, joined, fingerprint, controller_fingerprint, mesh_uid, name, serial, version
+   :members: address, uplink_uid, controller_key, pinned, status, pair_status, pairing, lease, joined, fingerprint, controller_fingerprint, mesh_uid, name, serial, version
 
 .. autoclass:: mx_remote.proto.Constants.ProxyPairStatus
    :members:
