@@ -638,6 +638,13 @@ latin_mx._uid = mx._uid
 assert FrameHello.construct(mxr=latin_mx).frame[24 + 2:24 + 18] == b'Caf\xe9 ?'.ljust(16, b'\0')
 print('hello       : the name in Latin-1')
 
+# announce() sends the hello at once, as a heard discover does.
+sent_hellos = []
+latin_mx.transmit = lambda data, to=None: (sent_hellos.append(bytes(data)), len(data))[1]
+assert latin_mx.announce() == len(sent_hellos[-1]) > 0
+assert int.from_bytes(sent_hellos[-1][20:22], 'little') == 0x00, 'not a hello'
+print('announce    : the hello at once')
+
 # ------------------------------------------- a stranger's frame is not acted on
 # A device announces itself before it sends anything else. A frame from a uid
 # that has not announced is one that should not exist, so it is decoded and

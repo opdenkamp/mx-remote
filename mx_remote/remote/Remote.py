@@ -1733,6 +1733,12 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         self._hello_due = time.time() + MXR_HELLO_INTERVAL_MIN \
             + (random.random() * MXR_HELLO_INTERVAL_RAND)
 
+    def announce(self) -> int:
+        '''Send this client's hello now, as hearing a discover does, rather
+        than at its next interval: through the driver proxy when behind a
+        controller. Returns the bytes written.'''
+        return self.tx_hello()
+
     def tx_hello(self) -> int:
         '''Transmit a hello frame to announce this device on the network.'''
         pkt = constructFrameHello(self)
