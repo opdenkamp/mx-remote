@@ -717,7 +717,20 @@ dev = mx.get_by_uid(MxrDeviceUid(unit))
 assert dev is not None and dev.address == CTRL, 'a relayed unit is not registered at the controller\'s address'
 assert not mx.proxy_pair(), 'proxy_pair() was taken while joined'
 assert not mx_remote.Remote(open_connection=False).proxy_pair()
-print('remote      : paired, joined, announced, and relayed units registered')
+# On a OneIP mesh controller the proxy uid is the OneIP's own, and its hello
+# inside DATA describes a unit with bays: registered and offered like any
+# other, not marked a driver proxy, even with its ANNOUNCE heard on the uplink.
+oneip_hello = create_mxr_frame(UC, 0x00, struct.pack('<H', 0x36) + pad('OneIP') + pad('P8SN00000002') + pad('10.13.62')
+                               + struct.pack('<I', int(DeviceFeature.ONEIP_SINK | DeviceFeature.MESH_MASTER)))
+conn.link.on_datagram(ctl_seal(C2D, 3, oneip_hello), CTRL, 2.0)
+for _ in range(2):      # the registry drops a first ANNOUNCE from a sender it heard no hello from
+    conn._received(ANNOUNCE, (CTRL, 8813), None)
+assert conn.link.controller_key == PC
+own = mx.get_by_uid(MxrDeviceUid(UC))
+assert own is not None and own.address == CTRL, 'the OneIP controller\'s own hello was not registered'
+assert not own.proxy_controller and own.proxy_public_key is None, 'the OneIP controller was marked a driver proxy'
+assert not own.configuration_complete, 'the OneIP controller counts as configured before its bays'
+print('remote      : paired, joined, announced, and relayed units registered, the OneIP controller among them')
 
 # ---- what does not pass the proxy is refused, not sent
 before = len(wire.sent)
