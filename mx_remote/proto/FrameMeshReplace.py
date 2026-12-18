@@ -24,6 +24,7 @@ from functools import cached_property
 import struct
 from ..compat import override
 from .FrameBase import FrameBase
+from .Text import wire_field, wire_text
 from .Constants import MeshReplaceResult, DeviceFeature
 from ..Interface import DeviceRegistry, MeshReplaceUnit
 from ..Uid import MxrDeviceUid
@@ -58,10 +59,10 @@ def _header(kind:int, first:int=0, total:int=0, flags:int=0) -> bytes:
     return struct.pack('<BBHHBx', VERSION, kind, first, total, flags)
 
 def _name(text:str) -> bytes:
-    return text.encode('utf-8')[:NAME_LEN].ljust(NAME_LEN, b'\0')
+    return wire_field(text, NAME_LEN)
 
 def _cstr(data:bytes) -> str:
-    return data.split(b'\0', 1)[0].decode('utf-8', errors='replace')
+    return wire_text(data)
 
 def _record(b:bytes) -> MeshReplaceUnit:
     features, first_in, first_out = struct.unpack_from('<IHH', b, 16)

@@ -70,7 +70,7 @@ def settings_cfg(subject, ext=None, locale='', size=256, valid=S.STATUS_LED):
     assert len(out) == 232, len(out)
     if ext is not None:
         out += struct.pack('<IBBBBB', ext, 2, 1, 77, 9, 6) + bytes([0xA5] * 3) + bytes([239, 1, 2, 3])
-        out += locale.encode('ascii').ljust(8, b'\0')
+        out += locale.encode('latin-1').ljust(8, b'\0')
     return bytes(out[:size])
 
 EXT_DOWNMIX, EXT_LOCALE = 1 << 0, 1 << 1
@@ -86,6 +86,8 @@ rx(uid(0x10), 0x3C, settings_cfg(uid(0x10), EXT_LOCALE, 'EN_US', size=255))
 assert dev.oneip_locale == 'NL_NL', 'a block too short to say changed it'
 rx(uid(0x10), 0x3C, settings_cfg(uid(0x10), EXT_LOCALE, 'ABCDEFGH'))
 assert dev.oneip_locale == 'ABCDEFGH', 'a name filling its field'
+rx(uid(0x10), 0x3C, settings_cfg(uid(0x10), EXT_LOCALE, '\u00e9'))
+assert dev.oneip_locale == '\u00e9', 'a name is Latin-1'
 rx(uid(0x10), 0x3C, settings_cfg(uid(0x10), EXT_DOWNMIX, 'NL_NL'))
 assert dev.oneip_locale is None, 'a report without the bit kept the locale'
 assert dev.oneip_downmix is not None, 'the downmix beside it was not read'

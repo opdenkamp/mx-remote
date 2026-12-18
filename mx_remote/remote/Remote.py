@@ -1123,14 +1123,14 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         controller's report by checking for the upgrade itself.
 
         Refused before anything is sent for more than UNIT_MAX_TEMPERATURES
-        temperatures, and for a status message over 48 bytes or holding a
-        NUL.'''
+        temperatures, and for a status message over 48 characters or holding
+        a NUL. A character outside printable Latin-1 goes out as '?'.'''
         if (len(status.temperatures) > UNIT_MAX_TEMPERATURES):
             _LOGGER.warning(f"not sending unit status: a unit reports at most {UNIT_MAX_TEMPERATURES} temperatures")
             return False
-        message = status.status_message.encode('utf-8')
-        if (len(message) > UNIT_STATUS_MESSAGE_LEN) or (b'\0' in message):
-            _LOGGER.warning(f"not sending unit status: a status message is at most {UNIT_STATUS_MESSAGE_LEN} bytes, with no NUL")
+        message = status.status_message
+        if (len(message) > UNIT_STATUS_MESSAGE_LEN) or ('\0' in message):
+            _LOGGER.warning(f"not sending unit status: a status message is at most {UNIT_STATUS_MESSAGE_LEN} characters, with no NUL")
             return False
         return self._send_to_all(FrameUnitStatus.construct(mxr=self, status=status))
 
@@ -1328,13 +1328,14 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         the controller, and is offline. An empty list is sent all the same, so
         the unit knows this client has none. Refused for more than
         MESH_REPLACE_UNITS_MAX units, and for a bay name over
-        MESH_REPLACE_NAME_MAX bytes.'''
+        MESH_REPLACE_NAME_MAX characters. A character outside printable
+        Latin-1 goes out as '?'.'''
         why = None
         if (len(units) > MESH_REPLACE_UNITS_MAX):
             why = f'a controller lists at most {MESH_REPLACE_UNITS_MAX} units'
-        elif any(len(name.encode('utf-8')) > MESH_REPLACE_NAME_MAX
+        elif any(len(name) > MESH_REPLACE_NAME_MAX
                  for u in units for name in (u.input_name, u.output_name)):
-            why = f"a replaceable unit's bay name is at most {MESH_REPLACE_NAME_MAX} bytes"
+            why = f"a replaceable unit's bay name is at most {MESH_REPLACE_NAME_MAX} characters"
         if (why is not None):
             _LOGGER.warning(f"not listing replaceable units to {to}: {why}")
             return False
@@ -1561,19 +1562,19 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         return (self._mesh_controller is not None) and not self._controls_mesh
 
     def port_long_name(self, port:MeshPort) -> str|None:
-        '''The long name of port this client holds: its _name, 16 to 32 bytes.
-        None when it holds none.
+        '''The long name of port this client holds: its _name, 16 to 32
+        characters. None when it holds none.
 
-        A bay name of 16 to 32 bytes travels as the port metadata field _name,
-        since every other frame carries its first 15 (BAY_NAME_WIRE_MAX).
+        A bay name of 16 to 32 characters travels as the port metadata field
+        _name, since every other frame carries its first 15 (BAY_NAME_WIRE_MAX).
         port_metadata() leaves it out, as it leaves out every key starting with
         _, the system's.'''
         return self._metadata.long_name(port)
 
     def bay_name(self, port:MeshPort, reported:str) -> str:
         '''The name to show for the bay of port whose name a frame carried as
-        reported: its long name when reported is that, or its first 15 bytes
-        (port_name_matches()), otherwise reported.'''
+        reported: its long name when reported is that, or its first 15
+        characters (port_name_matches()), otherwise reported.'''
         long = self.port_long_name(port)
         return long if (long is not None) and port_name_matches(reported, long) else reported
 
@@ -1585,7 +1586,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         written.
 
         Refused while this client follows another unit as its controller, and
-        for a name other than 16 to 32 bytes a value takes.'''
+        for a name other than 16 to 32 characters a value takes.'''
         if self._follows_another:
             _LOGGER.warning("not setting a long name: a mesh member's port metadata is set on its controller")
             return False
@@ -1599,8 +1600,8 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
     def port_name_reported(self, port:MeshPort, reported:str) -> bool:
         '''Take the name the owner of port reported for its bay, by a rename or a
         bay's status: the long name is dropped, as set_port_long_name() drops
-        it, when reported is not it or its first 15 bytes (port_name_matches()).
-        Whether it was dropped.
+        it, when reported is not it or its first 15 characters
+        (port_name_matches()). Whether it was dropped.
 
         The controller's rule; nothing while this client follows another unit
         as its controller.'''
@@ -1613,14 +1614,14 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
 
     def set_own_port_long_name(self, port:MeshPort, name:str|None) -> bool:
         '''Set the long name this client's own port took, None when its name is
-        15 bytes or fewer. As a member this client sends it to its controller,
-        a metadata frame of the port holding only the long name, at most every
-        10 s until the controller's metadata for the port carries it. A member
-        never removes a long name: the controller drops it once the bay reports
-        another name.
+        15 characters or fewer. As a member this client sends it to its
+        controller, a metadata frame of the port holding only the long name, at
+        most every 10 s until the controller's metadata for the port carries it.
+        A member never removes a long name: the controller drops it once the
+        bay reports another name.
 
         Refused, returning False, for a port of another unit and for a name
-        other than 16 to 32 bytes a value takes.'''
+        other than 16 to 32 characters a value takes.'''
         if (port.unit != self.uid):
             _LOGGER.warning("not setting an own long name: a port of another unit")
             return False

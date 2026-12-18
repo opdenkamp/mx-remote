@@ -100,7 +100,7 @@ def record(n):
     '''A record whose every field is distinct from its neighbours, and wider
     than a narrowed read could reproduce.'''
     return (uid(n) + struct.pack('<IHH', 0x80400018 + n, 0x0301 + n, 0x0702 + n)
-            + b'Lounge TV input!' + b'Bar\0' + b'\xA5' * 12)
+            + b'Lounge TV input!' + b'B\xe4r\0' + b'\xA5' * 12)
 
 def units_frame(first, total, flags, records):
     return replace_header(1, first, total, flags) + b''.join(record(n) for n in records)
@@ -117,7 +117,7 @@ assert (units.offline_controller, units.total) == (True, 3), units
 assert [u.uid for u in units.units] == [U(1), U(2)], 'a part record was read'
 u = units.units[1]
 assert (int(u.features), u.input, u.output) == (0x8040001A, 0x0303, 0x0704), u
-assert (u.input_name, u.output_name) == ('Lounge TV input!', 'Bar'), u
+assert (u.input_name, u.output_name) == ('Lounge TV input!', 'B\u00e4r'), u
 assert [r.unit.uid for r in mx.mesh_replaceable] == [U(1), U(2)]
 assert mx.mesh_replaceable[0].lister == U(0x31) and mx.mesh_replaceable[0].offline_controller
 print('units       : whole records, every field at its offset')
@@ -233,11 +233,16 @@ assert call(mx.send_mesh_replaceable(lister, False, [])) is True
 assert sent(mx, 0x56) == [bytes([1, 1, 0, 0, 0, 0, 0, 0])], 'an empty list'
 refused(mx, mx.send_mesh_replaceable(lister, False, [unit(n) for n in range(33)]), '33 units')
 refused(mx, mx.send_mesh_replaceable(lister, False, [MeshReplaceUnit(uid=U(1), input_name='x' * 17)]),
-        'a 17-byte name')
+        'a 17-character name')
+refused(mx, mx.send_mesh_replaceable(lister, False, [MeshReplaceUnit(uid=U(1), input_name='\u00e9' * 17)]),
+        'a 17-character name')
+mx.sent.clear()
+assert call(mx.send_mesh_replaceable(lister, False, [MeshReplaceUnit(uid=U(1), input_name='\u00e9' * 15 + '\u20ac')]))
+assert sent(mx, 0x56)[0][8 + 24:8 + 40] == b'\xe9' * 15 + b'?', 'a name in Latin-1, one byte per character'
 mx.sent.clear()
 assert call(mx.send_mesh_replace_result(lister, U(3), MeshReplaceResult.BUSY)) is True
 assert sent(mx, 0x56) == [bytes([1, 3, 0, 0, 0, 0, 0, 0]) + uid(3) + bytes([5]) + bytes(7)]
-print('lists       : 24 records a frame, 32 units, 16-byte names; a 32-byte result')
+print('lists       : 24 records a frame, 32 units, 16-character names; a 32-byte result')
 
 # A unit that predates the module is not sent its frames.
 old = hello(mx, uid(0x35), protocol=0x31)
@@ -258,7 +263,12 @@ assert encode_settings([MeshSetting('a\0b', '')]) is None
 fill = [MeshSetting('', 'v' * 246)] * 8
 assert len(encode_settings(fill)) == MESH_CONFIG_MAX
 assert encode_settings(fill + [MeshSetting('', '')]) is None
-print('settings    : length-prefixed pairs, 255 bytes each, 1984 together')
+# A name and a value are Latin-1, one byte per character, '?' for any other.
+assert encode_settings([MeshSetting('caf\u00e9', '\u00e9' * 254 + '\u20ac')]) \
+    == b'\x04caf\xe9\xff' + b'\xe9' * 254 + b'?'
+assert encode_settings([MeshSetting('a', '\u00e9' * 256)]) is None, '256 characters'
+assert decode_settings(b'\x04caf\xe9\x02\xa0\x85') == (MeshSetting('caf\u00e9', '\xa0\x85'),)
+print('settings    : length-prefixed Latin-1 pairs, 255 characters each, 1984 bytes together')
 
 def config_header(kind, flags, offset, total, crc, subject):
     '''The header, its reserved bytes poisoned.'''

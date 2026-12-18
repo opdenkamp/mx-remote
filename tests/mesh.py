@@ -74,6 +74,10 @@ assert changes == [tz], f'a repeat was reported as a change: {changes}'
 # One byte short of a different zone, so a frame read anyway would show.
 rx(0x4B, (b'UTC'.ljust(48, b'\0') + b'UTC0'.ljust(64, b'\0'))[:111])
 assert ctrl.time_zone == tz, 'a short frame was read'
+# Every byte reads as the Latin-1 character of its value.
+rx(0x4B, b'Z\xfcrich'.ljust(48, b'\0') + b'\xb1'.ljust(64, b'\0'))
+assert (ctrl.time_zone.zone, ctrl.time_zone.rule) == ('Z\u00fcrich', '\u00b1'), ctrl.time_zone
+rx(0x4B, CAPTURED_TIME_ZONE)
 print('tz read     :', tz)
 
 sent.clear()

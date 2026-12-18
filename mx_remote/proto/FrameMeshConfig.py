@@ -41,6 +41,7 @@ from typing import Iterable
 from ..compat import override
 from .FrameBase import FrameBase
 from .Constants import MESH_CONFIG_MAX, DeviceFeature
+from .Text import printable_latin1, wire_bytes
 from .Constants import PORT_METADATA_FIELDS_MAX, PORT_METADATA_KEY_MAX, PORT_METADATA_MAX, PORT_METADATA_VALUE_MAX
 from ..Interface import DeviceRegistry, MeshBay, MeshConfigDigest, MeshPort, MeshSetting, PortMetadataField
 from ..Uid import MxrDeviceUid
@@ -94,21 +95,22 @@ def crc32(data:bytes) -> int:
     return zlib.crc32(data) & 0xFFFFFFFF
 
 def encode_settings(settings:Iterable[MeshSetting]) -> bytes|None:
-    '''Settings as a unit carries them, None for a name or value over 255 bytes
-    or holding a NUL, which a unit cannot store, and for settings over
+    '''Settings as a unit carries them, in Latin-1 with '?' for a character
+    outside printable Latin-1. None for a name or value over 255 characters or
+    holding a NUL, which a unit cannot store, and for settings over
     MESH_CONFIG_MAX bytes, which no unit takes.'''
     p = bytearray()
     for setting in settings:
         for text in (setting.name, setting.value):
-            b = text.encode('utf-8')
-            if (len(b) > 0xFF) or (b'\0' in b):
+            if (len(text) > 0xFF) or ('\0' in text):
                 return None
+            b = wire_bytes(text)
             p += bytes([len(b)]) + b
     return bytes(p) if (len(p) <= MESH_CONFIG_MAX) else None
 
 def decode_settings(p:bytes) -> tuple[MeshSetting, ...]|None:
     '''Settings as a unit carries them, None for bytes that end inside a pair. A
-    name or value is read as UTF-8, a sequence that is not replaced.'''
+    name or value is read as Latin-1.'''
     settings:list[MeshSetting] = []
     texts:list[str] = []
     i = 0
@@ -116,7 +118,7 @@ def decode_settings(p:bytes) -> tuple[MeshSetting, ...]|None:
         n = p[i]
         if (i + 1 + n > len(p)):
             return None
-        texts.append(p[i + 1:i + 1 + n].decode('utf-8', errors='replace'))
+        texts.append(p[i + 1:i + 1 + n].decode('latin-1'))
         i += 1 + n
         if (len(texts) == 2):
             settings.append(MeshSetting(name=texts[0], value=texts[1]))
@@ -144,15 +146,12 @@ _KEY_BYTES = frozenset(b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 def valid_metadata_key(key:str) -> bool:
     '''Whether key is one a unit takes for port metadata: 1 to
     PORT_METADATA_KEY_MAX characters of A-Z, a-z, 0-9, _ and -.'''
-    b = key.encode('utf-8')
-    return (1 <= len(b) <= PORT_METADATA_KEY_MAX) and all(c in _KEY_BYTES for c in b)
+    return (1 <= len(key) <= PORT_METADATA_KEY_MAX) and all((ord(c) in _KEY_BYTES) for c in key)
 
 def valid_metadata_value(value:str) -> bool:
     '''Whether value is one a unit takes for port metadata: 1 to
-    PORT_METADATA_VALUE_MAX bytes of UTF-8, with no control character, " or \\.'''
-    b = value.encode('utf-8')
-    return (1 <= len(b) <= PORT_METADATA_VALUE_MAX) \
-        and all((c >= 0x20) and (c not in (0x7F, 0x22, 0x5C)) for c in b)
+    PORT_METADATA_VALUE_MAX characters of printable Latin-1.'''
+    return (1 <= len(value) <= PORT_METADATA_VALUE_MAX) and all(printable_latin1(c) for c in value)
 
 def encode_port_metadata(fields:Iterable[PortMetadataField]) -> bytes|None:
     '''A port's metadata as a unit carries it: each field its key, a NUL, its
@@ -168,14 +167,14 @@ def encode_port_metadata(fields:Iterable[PortMetadataField]) -> bytes|None:
     for f in fields:
         if not valid_metadata_key(f.key) or not valid_metadata_value(f.value):
             return None
-        p += f.key.encode('utf-8') + b'\0' + f.value.encode('utf-8') + b'\0'
+        p += f.key.encode('ascii') + b'\0' + f.value.encode('latin-1') + b'\0'
     return bytes(p) if (len(p) <= PORT_METADATA_MAX) else None
 
 def decode_port_metadata(p:bytes) -> tuple[PortMetadataField, ...]|None:
     '''A port's metadata as a unit carries it, None for anything a unit would
-    refuse: bytes not ending in a field's NUL, a key without a value, text that
-    is not UTF-8, an invalid key or value, or more fields or bytes than a unit
-    takes.'''
+    refuse: bytes not ending in a field's NUL, a key without a value, an
+    invalid key or value, or more fields or bytes than a unit takes. Text is
+    Latin-1.'''
     if (len(p) > PORT_METADATA_MAX):
         return None
     if not p:
@@ -187,10 +186,7 @@ def decode_port_metadata(p:bytes) -> tuple[PortMetadataField, ...]|None:
         return None
     fields:list[PortMetadataField] = []
     for i in range(0, len(parts), 2):
-        try:
-            key, value = parts[i].decode('utf-8'), parts[i + 1].decode('utf-8')
-        except UnicodeDecodeError:
-            return None
+        key, value = parts[i].decode('latin-1'), parts[i + 1].decode('latin-1')
         if not valid_metadata_key(key) or not valid_metadata_value(value):
             return None
         fields.append(PortMetadataField(key=key, value=value))

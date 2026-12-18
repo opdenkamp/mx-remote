@@ -51,6 +51,7 @@ from typing import Callable
 from ..const import MX_BCAST_UDP_PORT, MX_MCAST_UDP_IP, MX_MCAST_UDP_PORT
 from ..proto.Constants import (PROXY_OPCODE, PROXY_PORT, PROXY_VERSION, Endpoints, ProxyPairStatus, ProxyStatus,
                                ProxySubOp)
+from ..proto.Text import wire_text
 from ..proto.FrameProxy import (COUNTER_SIZE, HEADER_SIZE, NONCE_SIZE, PAIR_FIELD_LIMITS, PROOF_SIZE,
                                 PUBLIC_KEY_SIZE, TAG_SIZE, join_payload, leave_payload, pair_request_payload,
                                 pair_text_error, proof_payload, proxy_frame)
@@ -276,8 +277,10 @@ class ProxyConfig:
     the controller's ANNOUNCE carries, for the user to compare.
 
     name, application, version and host are what the Drivers tab lists for a
-    pairing request: name 1 to 32 UTF-8 bytes, application and host up to 32,
-    version up to 16, none with control characters. port is the proxy's UDP
+    pairing request, in printable Latin-1 (U+0020 to U+007E and U+00A0 to
+    U+00FF): name 1 to 32 characters, application and host up to 32, version
+    up to 16. A controller older than Latin-1 pairing texts may refuse all but
+    ASCII. port is the proxy's UDP
     port at both ends, PROXY_PORT unless testing.'''
     controller:str
     uplink_uid:MxrDeviceUid|bytes|str
@@ -730,7 +733,7 @@ class ProxyLink:
             return
         if (len(p) >= 50):
             def text(at:int) -> str:
-                return p[at:at + 16].split(b'\0', 1)[0].decode('ascii', 'replace')
+                return wire_text(p[at:at + 16])
             self.name, self.serial, self.version = text(2), text(18), text(34)
         if (address == self.address):
             return

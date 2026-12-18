@@ -11,6 +11,7 @@ from typing import Any
 import ipaddress, struct
 from .FrameBase import FrameBase
 from .FrameHeader import FrameHeader
+from .Text import wire_text
 from ..Uid import MxrDeviceUid
 from ..Interface import (DeviceBase, DeviceRegistry, DeviceOneIPDetails, DeviceOneIPScalingSettings,
                          DeviceOneIPSink, OneIPAudioFormat, OneIPDeviceSettings, OneIPDscpConfig,
@@ -710,8 +711,7 @@ class FrameV2IPDeviceConfiguration(FrameBase):
         valid_ext = struct.unpack_from('<I', p, _VALID_EXT_OFFSET)[0]
         if not (valid_ext & _SETTING_EXT_LOCALE):
             return None
-        name = p[_LOCALE_AT:_LOCALE_AT + ONEIP_LOCALE_MAX].split(b'\0', 1)[0]
-        return name.decode('ascii', errors='replace')
+        return wire_text(p[_LOCALE_AT:_LOCALE_AT + ONEIP_LOCALE_MAX])
 
     @cached_property
     def preview(self) -> str|None:

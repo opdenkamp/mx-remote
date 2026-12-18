@@ -9,6 +9,7 @@
 
 from functools import cached_property
 from ..Uid import MxrDeviceUid
+from .Text import wire_text
 from ..Interface import DeviceRegistry
 
 class FrameHeader:
@@ -73,7 +74,7 @@ class FrameHeader:
         # fills them, so slice the field first and only then cut at a NUL - never
         # scan on into the neighbouring struct member
         pl = self.data[idx:idx+length] if (length > 0) else self.data[idx:]
-        return pl.split(b'\0',1)[0].decode('ascii', errors='replace')
+        return wire_text(pl)
 
     def data_uuid(self, idx:int=0) -> MxrDeviceUid|None:
         if (self.data is None) or ((idx + 16) > len(self.data)):

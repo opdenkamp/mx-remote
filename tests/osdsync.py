@@ -159,6 +159,11 @@ for sender, payload in ((uid(0x11), setting(UNIT, 0, 3, 2, bytes(4))), (MGR, set
                         (MGR, setting(UNIT, 0, 3, 0, caption_body[:-1])), (MGR, setting(UNIT, 0, 3, 7, bytes(4)))):
     rx(mx, sender, 0x53, payload)
 assert len(seen.settings) == n, 'a setting no unit takes was read'
+# A caption's font and text are Latin-1, one byte per character.
+latin_body = (b'S\xe9rif'.ljust(32, b'\0') + struct.pack('<HhhhBBIH', 1, 2, 3, 4, 0, 0, 5, 5) + b'Caf\xe9\x85')
+rx(mx, MGR, 0x53, setting(UNIT, 1, 3, 0, latin_body))
+assert (seen.settings[-1].value.font, seen.settings[-1].value.text) == ('S\u00e9rif', 'Caf\u00e9\x85'), \
+    seen.settings[-1].value
 print('setting     : caption, logo and background; only from management, whole, within its count')
 
 # A report is the sender's own, 90 bytes.
@@ -286,7 +291,18 @@ for bad in (OsdSyncContent(what=W(0)),
             content(1, images=(OsdSyncImage(png=png(16, 16), percent=101),) + fine[1:])):
     assert run(mx.send_osd_sync(bad)) is None, bad
 assert run(mx.send_osd_sync(OsdSyncContent(what=W.CAPTIONS, entries=(caption('t' * 360),)))) is not None
-print('refused     : nothing a unit refuses is sent')
+for bad in (OsdCaption(font='\u00e9' * 32), OsdCaption(text='\u00e9' * 361)):
+    assert run(mx.send_osd_sync(OsdSyncContent(what=W.CAPTIONS, entries=(OsdSyncEntry(value=bad, set=1),)))) \
+        is None, 'over its length in characters'
+assert run(mx.send_osd_sync(OsdSyncContent(what=W.CAPTIONS, entries=(
+    OsdSyncEntry(value=OsdCaption(font='\u00e9' * 31, text='\u00e9' * 360), set=1),)))) is not None
+from mx_remote.proto.FrameV2IPOsdSync import FrameV2IPOsdSync
+f = FrameV2IPOsdSync.construct_setting(mx, MxrDeviceUid(UNIT), 1, 0, 1,
+                                       OsdSyncEntry(value=OsdCaption(font='S\u00e9rif', text='Caf\u00e9\u20ac'), set=1))
+body = f.frame[24 + 30:]
+assert body[:32] == b'S\xe9rif'.ljust(32, b'\0') and body[32 + 14:] == struct.pack('<H', 5) + b'Caf\xe9?', \
+    body.hex()
+print('refused     : nothing a unit refuses is sent; Latin-1 counted in characters')
 
 # Images are described in the sync and served as described.
 async def serve_and_fetch():
@@ -464,29 +480,29 @@ assert run(mx.keep_osd_sync(content(OSD_SYNC_RECORDS_MAX + 1))) is False and sen
 assert mx.osd_sync_held, 'refused content dropped the held sync'
 print('keep        : held and served, sent to no unit until resent')
 
-# A report goes to the source, naming this client, its reason cut before the
-# character that does not fit.
+# A report goes to the source, naming this client, its reason in Latin-1 and
+# cut to 63 characters.
 from mx_remote import OsdSyncReport
 mx, seen, sent = client(osd_sync=True)
 source = hello(mx, uid(0x40), DeviceFeature.ONEIP_SINK)
 assert run(mx.send_osd_report(source, OsdSyncReport(seq=0x0102, state=OsdSyncState.FAILED, written=3, refused=1,
-                                                   reason='x' * 62 + '\u00e9'))) is True
+                                                   reason='x' * 61 + '\u00e9\u20ac' + 'z'))) is True
 f, = sent
 p = f[24:]
 assert opcode(f) == 0x53 and f[2] == 0x2F and len(p) == 90, (f[:4].hex(), len(p))
 assert p[:4] == bytes([2, 3]) + struct.pack('<H', 0x0102) and p[4:20] == OURS, p[:20].hex()
 assert p[20:26] == bytes([2, 0]) + struct.pack('<HH', 3, 1), p[20:26].hex()
-assert p[26:88] == b'x' * 62 and p[88:] == bytes(2), p[26:].hex()
+assert p[26:89] == b'x' * 61 + b'\xe9?' and p[89:] == bytes(1), p[26:].hex()
 # Read back by the source as a unit's report.
 peer, _, _ = client()
 peer._uid = uid(0x40)
 hello(peer, OURS, DeviceFeature.ONEIP_SINK)
 peer.process_frame(time.time(), f, ADDR)
 assert peer.get_by_uid(MxrDeviceUid(OURS)).osd_sync_report == OsdSyncReport(
-    seq=0x0102, state=OsdSyncState.FAILED, written=3, refused=1, reason='x' * 62)
+    seq=0x0102, state=OsdSyncState.FAILED, written=3, refused=1, reason='x' * 61 + '\u00e9?')
 sent.clear()
 run(mx.send_osd_report(source, OsdSyncReport(seq=1, state=OsdSyncState.DONE, written=0, refused=0, reason='y' * 70)))
-assert sent[-1][24 + 26:24 + 90] == b'y' * 63 + b'\0', 'a reason cut to 63 bytes, its NUL kept'
-print('report send : 90 bytes to the source, naming this client, reason cut at a character')
+assert sent[-1][24 + 26:24 + 90] == b'y' * 63 + b'\0', 'a reason cut to 63 characters, its NUL kept'
+print('report send : 90 bytes to the source, naming this client, reason in Latin-1')
 
 print('ALL OK')

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 from functools import cached_property
+from .Text import wire_text
 from .Constants import BayStatusMask, BayFeaturesMask, MxrSignalType, MXR_CFG_SIGNAL_STATUS_LEN
 import struct
 
@@ -74,12 +75,12 @@ class BayConfig:
 	def bay_name(self) -> str:
 		'''Bay name. A unit keeps 15 bytes of each name, the 16th being its
 		terminator.'''
-		return self.payload[5:20].split(b'\0',1)[0].decode('ascii', errors='replace')
+		return wire_text(self.payload[5:20])
 
 	@cached_property
 	def user_name(self) -> str:
 		'''User-assigned name, kept to 15 bytes as bay_name is.'''
-		return self.payload[21:36].split(b'\0',1)[0].decode('ascii', errors='replace')
+		return wire_text(self.payload[21:36])
 
 	@cached_property
 	def signal_type(self) -> str:
@@ -90,7 +91,7 @@ class BayConfig:
 		the type bytes.
 		'''
 		end = 37 + MXR_CFG_SIGNAL_STATUS_LEN
-		return self.payload[37:end].split(b'\0',1)[0].decode('ascii', errors='replace')
+		return wire_text(self.payload[37:end])
 
 	@cached_property
 	def signal_snapshot(self) -> MxrSignalType|None:

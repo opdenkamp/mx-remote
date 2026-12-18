@@ -603,7 +603,7 @@ text it has.
 ### Overlay messages
 
 A unit shows a message on its output, over the picture, until it restarts. The
-text is markup of at most `OSD_MESSAGE_TEXT_MAX` bytes with no control
+text is markup of at most `OSD_MESSAGE_TEXT_MAX` characters with no control
 character, shown with a logo: 0 the built-in one, -1 none, 1 to 5 a slot. Its
 priority places it against the unit's own messages, such as Locate Device.
 
@@ -988,12 +988,12 @@ meaning the port's was removed, and the generation at
 `on_port_metadata_generation_changed(source, generation)`. A member's
 metadata is set on its controller, so `set_port_metadata()` is refused while
 this client follows another unit. A key is 1 to 31 characters of `A-Z`,
-`a-z`, `0-9`, `_` and `-`; a value 1 to 255 bytes without control characters,
-`"` or `\`; at most 16 fields and 1024 bytes as carried.
+`a-z`, `0-9`, `_` and `-`; a value 1 to 255 characters of printable Latin-1;
+at most 16 fields and 1024 bytes as carried.
 
 A key starting with `_` is the system's: `port_metadata()` and
 `on_port_metadata_changed()` leave it out, `set_port_metadata()` refuses one
-and keeps the port's own. `_name` holds a bay's long name, of 16 to 32 bytes,
+and keeps the port's own. `_name` holds a bay's long name, of 16 to 32 characters,
 where every other frame carries its first 15:
 
 ```python
@@ -1005,7 +1005,7 @@ mx.set_own_port_long_name(MeshPort.output_of(mx.uid), name)  # as a member, for 
 ```
 
 The controller takes `_name` from the member whose port it is, and drops it
-once that member reports a name that is neither it nor its first 15 bytes. A
+once that member reports a name that is neither it nor its first 15 characters. A
 member sends its own port's long name to its controller every 10 s until the
 controller's copy carries it. A change arrives at
 `on_port_long_name_changed(source, port, name)`.

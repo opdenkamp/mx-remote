@@ -123,16 +123,18 @@ assert encode_port_metadata(PS4) == PS4_BODY
 assert decode_port_metadata(PS4_BODY) == PS4
 assert encode_port_metadata(()) == b'' and decode_port_metadata(b'') == ()
 assert encode_port_metadata([F('k' * 31, 'v' * 255)]) is not None
-for k, v in (('', 'v'), ('k' * 32, 'v'), ('a.b', 'v'), ('k', ''), ('k', 'v' * 256), ('k', 'a"b'), ('k', 'a\\b'),
-             ('k', 'a\nb'), ('k', 'a\x7fb'), ('ké', 'v')):
+for k, v in (('', 'v'), ('k' * 32, 'v'), ('a.b', 'v'), ('k', ''), ('k', 'v' * 256), ('k', 'a\nb'),
+             ('k', 'a\x7fb'), ('k', 'a\x85b'), ('k', 'a\u20acb'), ('ké', 'v')):
     assert encode_port_metadata([F(k, v)]) is None, (k, v)
-assert encode_port_metadata([F('k', 'é' * 127)]) is not None and encode_port_metadata([F('k', 'é' * 128)]) is None, \
-    'a value is counted in bytes of UTF-8'
+# A value is printable Latin-1, " and \\ included, one byte per character.
+assert encode_port_metadata([F('k', 'é"\\' + 'é' * 252)]) == b'k\0' + b'\xe9"\\' + b'\xe9' * 252 + b'\0'
+assert decode_port_metadata(b'k\0\xe9"\\\xa0\0') == (F('k', 'é"\\\xa0'),)
+assert decode_port_metadata(b'k\0a\x85b\0') is None, 'a C1 byte was taken'
 assert encode_port_metadata([F('k', 'v')] * 16) is not None and encode_port_metadata([F('k', 'v')] * 17) is None
 # 4 fields of 3 + 253 bytes are 1024, and one byte more is too many.
 assert len(encode_port_metadata([F('k', 'v' * 253)] * 4)) == 1024
 assert encode_port_metadata([F('k', 'v' * 253)] * 3 + [F('k', 'v' * 254)]) is None
-for bad in (b'k\0v', b'k\0', b'k\0\xff\0', b'a.b\0v\0', body(('k', 'v')) * 17):
+for bad in (b'k\0v', b'k\0', b'k\0\x7f\0', b'a.b\0v\0', body(('k', 'v')) * 17):
     assert decode_port_metadata(bad) is None, bad
 assert decode_port_metadata(body(('k', 'a'), ('k', 'b'))) == (F('k', 'a'), F('k', 'b')), 'a repeated key is carried'
 print('encoding    : key NUL value NUL in order, refused as a unit refuses')
@@ -345,9 +347,10 @@ def controller_of(member_uid):
     return mx, seen
 
 assert mx_remote.port_name_matches(LONG, LONG) and mx_remote.port_name_matches('Living Room Pro', LONG)
-assert not mx_remote.port_name_matches('Living Room Pr', LONG), '14 bytes'
+assert not mx_remote.port_name_matches('Living Room Pr', LONG), '14 characters'
 assert not mx_remote.port_name_matches('Living Room PrX', LONG) and not mx_remote.port_name_matches('', LONG)
-assert not mx_remote.port_name_matches('Short', 'Short name'), 'the head of a long name is 15 bytes'
+assert not mx_remote.port_name_matches('Short', 'Short name'), 'the head of a long name is 15 characters'
+assert mx_remote.port_name_matches('é' * 15, 'é' * 20), 'the head of a long name is counted in characters'
 
 # A system key is neither shown nor set, and survives a set.
 mx, seen = controller_of(M)
@@ -363,8 +366,11 @@ assert mx.port_metadata(port) is None and mx.port_long_name(port) == LONG, 'remo
 assert mx.port_metadata_store().ports[0].fields == (F('_name', LONG),), 'the store keeps it'
 assert all(not f.key.startswith('_') for _, m in seen.changed for f in m.fields)
 assert seen.long_names == [(MxrDeviceUid(OURS), port, LONG)]
-for bad in ('Fifteen bytes!!', 'x' * 33, 'a"' * 8):
+for bad in ('Fifteen chars!!', 'x' * 33, 'é' * 33, 'a\n' * 8, '\u20ac' * 16):
     assert call(mx.set_port_long_name(port, bad)) is False, bad
+for good in ('é' * 32, 'a"b\\' * 4):
+    assert call(mx.set_port_long_name(port, good)) is True, good
+assert call(mx.set_port_long_name(port, LONG)) is True
 print('system key  : _name neither shown nor set by the installer\'s API, and kept by it')
 
 # A member reports a received long name apart from the installer's fields.

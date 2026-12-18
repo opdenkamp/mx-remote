@@ -60,19 +60,22 @@ assert len(seen.seen) == 1, 'a repeat was reported as a change'
 print('decode      :', bay.content)
 
 # Each field is cleaned as a unit cleans it. The key keeps letters, digits, _
-# and -, cut to 31 bytes; the value drops control characters, " and \\, then
-# every byte not part of a valid UTF-8 character, and is cut to 255 bytes before
-# a character that would not fit whole.
+# and -, cut to 31 bytes. The value is read as UTF-8 where a valid character
+# starts, a character above U+00FF as '?', and as Latin-1 elsewhere; then
+# everything not printable Latin-1 is dropped, and the rest cut to 255
+# characters.
 long_key = b'k' * 40
-long_value = 'é'.encode() * 200
+long_value = 'é'.encode() * 300
 rx(TX, 0x51, content(0, (b'na me!', b'a"b\\c\x01d\x7fe'), (long_key, long_value), (b'bad', b'x\xffy\xc3'),
-                     (b'empty', b'\x01'), (b'name', b'dup'), (b'!!', b'no key')))
+                     (b'mix', b'\xc3\x80\xc2\x85\xe2\x82\xac\xe2\x82'), (b'empty', b'\x01'), (b'name', b'dup'),
+                     (b'!!', b'no key')))
 got = bay.content
-assert got[0] == Field('name', 'abcde'), got[0]
-assert got[1].key == 'k' * 31 and got[1].value == 'é' * 127, (got[1].key, len(got[1].value.encode()))
-assert got[2] == Field('bad', 'xy'), got[2]
-assert len(got) == 3, 'an empty, duplicate or keyless field was kept: %s' % got
-print('cleaned     : keys, values, invalid UTF-8 and the 255-byte cut, as a unit has them')
+assert got[0] == Field('name', 'a"b\\cde'), got[0]
+assert got[1].key == 'k' * 31 and got[1].value == 'é' * 255, (got[1].key, len(got[1].value))
+assert got[2] == Field('bad', 'xÿyÃ'), got[2]
+assert got[3] == Field('mix', 'À?â'), got[3]
+assert len(got) == 4, 'an empty, duplicate or keyless field was kept: %s' % got
+print('cleaned     : keys, values, UTF-8 among Latin-1 and the 255-character cut, as a unit has them')
 
 # A value no NUL terminates is no field, a report with none withdraws the
 # content, and a port no unit running the module has an input on is dropped.

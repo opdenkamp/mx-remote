@@ -3056,9 +3056,9 @@ class MeshReplaceUnit:
     output: int = 0
     """Its first output bay on the controller, 0 when it has none."""
     input_name: str = ''
-    """The name of that input, at most MESH_REPLACE_NAME_MAX bytes."""
+    """The name of that input, at most MESH_REPLACE_NAME_MAX characters."""
     output_name: str = ''
-    """The name of that output, at most MESH_REPLACE_NAME_MAX bytes."""
+    """The name of that output, at most MESH_REPLACE_NAME_MAX characters."""
 
 @dataclass(frozen=True)
 class MeshReplaceUnits:
@@ -3173,9 +3173,8 @@ class MeshPort:
 
 def port_name_matches(reported:str, long:str) -> bool:
     """Whether reported, a bay name as a frame carried it, is the bay's long name
-    long: equal to it, or exactly its first BAY_NAME_WIRE_MAX bytes."""
-    head = long.encode('utf-8')[:BAY_NAME_WIRE_MAX]
-    return (reported == long) or ((len(head) == BAY_NAME_WIRE_MAX) and (head == reported.encode('utf-8')))
+    long: equal to it, or exactly its first BAY_NAME_WIRE_MAX characters."""
+    return (reported == long) or ((len(long) > BAY_NAME_WIRE_MAX) and (reported == long[:BAY_NAME_WIRE_MAX]))
 
 def reserved_metadata_key(key:str) -> bool:
     """Whether key is a system key, which an installer neither sees nor sets."""
@@ -3187,8 +3186,8 @@ class PortMetadataField:
     device_type set to Sony PlayStation 4.
 
     A key is 1 to PORT_METADATA_KEY_MAX characters of A-Z, a-z, 0-9, _ and -.
-    A value is 1 to PORT_METADATA_VALUE_MAX bytes of UTF-8, with no control
-    character, " or \\."""
+    A value is 1 to PORT_METADATA_VALUE_MAX characters of printable Latin-1:
+    U+0020 to U+007E and U+00A0 to U+00FF."""
     key: str
     """The key."""
     value: str

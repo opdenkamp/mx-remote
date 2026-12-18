@@ -184,19 +184,21 @@ else:
     raise AssertionError('a link was made with a low-order controller key')
 print('low order   : an all-zero agreement is refused')
 
-# ---- PAIR_REQUEST: the four fields, each a byte count and UTF-8
+# ---- PAIR_REQUEST: the four fields, each a byte count and Latin-1
 assert proxy_frame(UD, pair_request_payload(PD, *TEXTS)) == PAIR_REQUEST
-assert pair_request_payload(PD, 'é' * 16, '', '', '')[34:] == b'\x20' + 'é'.encode() * 16 + bytes(3), \
-    'a field counts characters, not bytes'
-for bad in ({'name': ''}, {'name': 'x' * 33}, {'name': 'é' * 17}, {'application': 'x' * 33},
-            {'version': 'x' * 17}, {'host': 'x' * 33}, {'name': 'a\nb'}, {'host': 'a\x7fb'}, {'name': 'a\x85b'}):
+assert pair_request_payload(PD, 'é' * 32, '', '', '\xa0\xff')[34:] == b'\x20' + b'\xe9' * 32 + bytes(2) \
+    + b'\x02\xa0\xff', 'a field is one byte per character'
+for bad in ({'name': ''}, {'name': 'x' * 33}, {'name': 'é' * 33}, {'application': 'x' * 33},
+            {'version': 'x' * 17}, {'host': 'x' * 33}, {'name': 'a\nb'}, {'host': 'a\x7fb'}, {'name': 'a\x85b'},
+            {'name': 'caf\u00e9 \u20ac'}, {'version': '\u0101'}):
     try:
         ProxyConfig(**{'controller': CTRL, 'uplink_uid': UC, 'key_pair': SD, 'controller_key': PC, 'name': 'x',
                        **bad})
     except ValueError:
         continue
     raise AssertionError(f'{bad} was taken')
-for good in ({'name': 'x' * 32}, {'name': 'é' * 16}, {'version': 'x' * 16}, {'host': 'x' * 32}):
+for good in ({'name': 'x' * 32}, {'name': 'é' * 32}, {'version': 'x' * 16}, {'host': 'x' * 32},
+             {'application': '"\\~ \xa0\xff'}):
     ProxyConfig(**{'controller': CTRL, 'uplink_uid': UC, 'key_pair': SD, 'controller_key': PC, 'name': 'x', **good})
 for bad in ({'key_pair': SD[:31]}, {'key_pair': 'zz' * 32}, {'controller_key': PC[:31]}, {'uplink_uid': bytes(16)}):
     try:
@@ -593,12 +595,15 @@ print('leave       : taken from the controller, and sent sealed on stop')
 # ---- a new controller address: joined there only once the key is proven there
 NEW = '192.0.2.41'
 def uplink_hello(name='OneIP Controller'):
-    pad = lambda s: s.encode() + bytes(16 - len(s))
+    pad = lambda s: s.encode('latin-1') + bytes(16 - len(s))
     return create_mxr_frame(UC, 0x00, struct.pack('<H', 0x36) + pad(name) + pad('P8SN00001234') + pad('1.1.0')
                             + struct.pack('<I', int(DeviceFeature.MESH_MEMBER)))
 l, w = joined_link(0.0)
 l.on_passive(uplink_hello(), CTRL, 1.0)
 assert (l.name, l.serial, l.version) == ('OneIP Controller', 'P8SN00001234', '1.1.0')
+l.on_passive(uplink_hello('Contr\u00f4leur'), CTRL, 1.0)
+assert l.name == 'Contr\u00f4leur', 'a name is Latin-1'
+l.on_passive(uplink_hello(), CTRL, 1.0)
 assert len(w.sent) == 2, 'the hello at the current address started a join'
 l.on_passive(create_mxr_frame(h('a5' * 16), 0x00, uplink_hello()[24:]), NEW, 1.0)
 assert len(w.sent) == 2, 'a hello under another uid started a join'

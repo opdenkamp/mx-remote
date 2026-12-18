@@ -34,6 +34,12 @@ An empty name asks the unit to reset the bay to its default. The unit picks
 that name itself, so the bay keeps its current name until the unit reports the
 new one in its next bay list.
 
+A unit keeps the first 15 characters of a name. Names and other text travel
+as Latin-1, one byte per character: a received byte reads as the character of
+the same value, and a sent character outside printable Latin-1 (U+0020 to
+U+007E and U+00A0 to U+00FF) goes out as `?`. A limit given in characters
+is therefore also the limit in bytes.
+
 ## Bay Links
 
 Link a bay to the bay of another device it is wired to, such as a OneIP

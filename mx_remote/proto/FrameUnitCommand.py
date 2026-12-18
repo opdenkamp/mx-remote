@@ -11,6 +11,7 @@ import ipaddress
 from .Constants import UnitCommandFlag, UnitCommandKind
 from .FrameBase import FrameBase
 from .FrameUnitStatus import parse_net_config
+from .Text import wire_field
 from ..Interface import DeviceBase, DeviceRegistry, UnitNetConfig, _wire_enum
 from ..Uid import MxrDeviceUid
 
@@ -59,10 +60,10 @@ class FrameUnitCommand(FrameBase):
         '''Build a LINK for target: the 20-byte command, then the bay's mode (0
         input, 1 output) at 20, its bay number at 21, and the linked device's
         serial at 22 and its bay's name at 39, each NUL-padded to
-        UNIT_LINK_NAME_LEN bytes, 56 in all. Empty names clear the link.'''
+        UNIT_LINK_NAME_LEN bytes of Latin-1, 56 in all. Empty names clear the link.'''
         payload = target.remote_id.byte_value + bytes([int(UnitCommandKind.LINK), 0, 0, 0, int(output), bay])
         for name in (linked_serial, linked_bay):
-            payload += name.encode()[:UNIT_LINK_NAME_LEN - 1].ljust(UNIT_LINK_NAME_LEN, b'\0')
+            payload += wire_field(name[:UNIT_LINK_NAME_LEN - 1], UNIT_LINK_NAME_LEN)
         return FrameBase.construct_base(target=target, mxr=mxr, opcode=0x50, payload=payload)
 
     @staticmethod

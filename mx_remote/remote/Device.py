@@ -99,6 +99,7 @@ import time
 from ..Interface import DeviceBase, BayBase, DeviceRegistry, Aes67Export
 from ..proto.Constants import AES67_OFFSET_MAX_US, AES67_OFFSET_MIN_US, Aes67Flag
 from ..proto.FrameBase import FrameBase
+from ..proto.Text import wire_bytes
 from ..proto.Constants import (MXR_PROTOCOL_VERSION_SLOW_HELLO, PROXY_ANNOUNCE_WINDOW, ONEIP_DOWNMIX_LFE_MAX, ONEIP_LOCALE_MAX, ONEIP_TILING_MIN, ONEIP_TILING_WIDTH_STEP, ONEIP_TILING_X_STEP, OSD_MESSAGE_TEXT_MAX, OsdMessageFlag, OsdMessagePriority, BayFeaturesMask, DeviceFeature, Endpoints, MxrSignalType, OneIPDeviceSetting, OneIPVideoProcessorFeature, OneIPVlanFlag,
                               OneIPTestPattern, OneIPToneMode,
                               MXR_SCALING_FLAG_AUTO_SCALING, MXR_SCALING_FLAG_MODE_VALID,
@@ -1996,7 +1997,8 @@ class Device(DeviceBase):
 
 		Refused unless this is a OneIP unit, every setting left out has been
 		reported, rc_status fits MXR_RC_STATUS_MAX, and status_name is at most
-		MXR_RC_STATUS_NAME_LEN ASCII bytes without a NUL.
+		MXR_RC_STATUS_NAME_LEN characters without a NUL. A character outside
+		printable Latin-1 goes out as '?'.
 		'''
 		if (None in (rc_target, cec_enabled, cec_auto_on, forward_rc, forward_ir)) or (ip is KEEP_REPORTED):
 			if ((reported := self._rc_settings) is None):
@@ -2014,7 +2016,7 @@ class Device(DeviceBase):
 			forward_ir = reported.forward_ir if (forward_ir is None) else forward_ir
 		assert not isinstance(ip, KeepReported)
 		if not (0 <= rc_status <= MXR_RC_STATUS_MAX) or (len(status_name) > MXR_RC_STATUS_NAME_LEN) \
-				or ('\0' in status_name) or not status_name.isascii() or not (0 <= int(rc_target) <= 0xFF):
+				or ('\0' in status_name) or not (0 <= int(rc_target) <= 0xFF):
 			_LOGGER.warning(f"not setting remote control settings on {self}: "
 			                f"a method, driver state or status text that does not fit its field")
 			return False
@@ -2762,8 +2764,9 @@ class Device(DeviceBase):
 	                           priority:OsdMessagePriority=OsdMessagePriority.NORMAL) -> bool:
 		'''Show a message on this unit's output, in place of any it has.
 
-		text is markup of at most OSD_MESSAGE_TEXT_MAX bytes, with no control
-		character; empty, the logo shows alone. logo is shown with it: 0 the
+		text is markup of at most OSD_MESSAGE_TEXT_MAX characters, with no
+		control character, sent in Latin-1 with '?' for any character outside
+		it; empty, the logo shows alone. logo is shown with it: 0 the
 		built-in logo, -1 none, 1 to 5 a logo slot.
 
 		The unit takes it from management, which this client announces itself
@@ -2773,20 +2776,19 @@ class Device(DeviceBase):
 		is not a OneIP output, and for a logo, priority or text the unit would
 		refuse.
 		'''
-		data = text.encode('utf-8')
 		why = None
 		if not (-1 <= logo <= 5):
 			why = 'a logo of -1 to 5'
 		elif not (OsdMessagePriority.LOW <= priority <= OsdMessagePriority.TOP):
 			why = 'no such message priority'
-		elif (len(data) > OSD_MESSAGE_TEXT_MAX):
-			why = f'a message of at most {OSD_MESSAGE_TEXT_MAX} bytes'
-		elif any((b < 0x20) for b in data):
+		elif (len(text) > OSD_MESSAGE_TEXT_MAX):
+			why = f'a message of at most {OSD_MESSAGE_TEXT_MAX} characters'
+		elif any((c < ' ') for c in text):
 			why = 'a control character in a message'
 		if (why is not None):
 			_LOGGER.warning(f"not showing a message on {self}: {why}")
 			return False
-		return self._send_osd_message(OSD_KIND_MESSAGE_SET, OsdMessageFlag.SET, logo, priority, data)
+		return self._send_osd_message(OSD_KIND_MESSAGE_SET, OsdMessageFlag.SET, logo, priority, wire_bytes(text))
 
 	async def clear_osd_message(self) -> bool:
 		'''Take the message down from this unit's output. As show_osd_message().'''

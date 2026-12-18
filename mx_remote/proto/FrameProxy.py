@@ -26,7 +26,7 @@ byte, every integer is big endian, unlike the rest of mx_remote.
     DATA          6, counter u64, ciphertext, tag[16]
     INFO          7, version, mesh uid[16]       (inside DATA only)
     PAIR_REQUEST  8, version, Pd[32], then name, application, version and
-                  host, each a u8 byte count and UTF-8
+                  host, each a u8 byte count and Latin-1
     PAIR_STATUS   9, status; status 0 adds Pc[32], proof[32]
 '''
 
@@ -34,6 +34,7 @@ from __future__ import annotations
 from functools import cached_property
 import struct
 from .FrameBase import FrameBase
+from .Text import printable_latin1
 from .Constants import PROXY_OPCODE, PROXY_VERSION, MXR_OPCODE_VERSIONS, ProxySubOp, decode_enum
 from ..Uid import MxrDeviceUid
 
@@ -44,8 +45,7 @@ COUNTER_SIZE = 8
 HEADER_SIZE = 24
 PUBLIC_KEY_SIZE = 32
 PAIR_FIELD_LIMITS = (('name', 1, 32), ('application', 0, 32), ('version', 0, 16), ('host', 0, 32))
-'''Each PAIR_REQUEST text field, with its smallest and largest size in UTF-8
-bytes.'''
+'''Each PAIR_REQUEST text field, with its fewest and most characters.'''
 
 def proxy_frame(uid:bytes, payload:bytes) -> bytes:
 	'''A whole PROXY datagram from uid carrying payload, its sub-op first.'''
@@ -69,13 +69,14 @@ def announce_payload(controller_public:bytes) -> bytes:
 
 def pair_text_error(what:str, text:str, low:int, high:int) -> str|None:
 	'''Why text cannot be the PAIR_REQUEST field what, None when it can: a
-	controller refuses a size outside low to high UTF-8 bytes, and any control
-	character.'''
-	size = len(text.encode('utf-8'))
-	if not (low <= size <= high):
-		return f'a driver {what} is {low} to {high} UTF-8 bytes, not {size}'
-	if any((ord(c) < 0x20) or (0x7F <= ord(c) < 0xA0) for c in text):
-		return f'a driver {what} holds no control characters'
+	controller refuses a length outside low to high characters, and any
+	character outside printable Latin-1, U+0020 to U+007E and U+00A0 to
+	U+00FF. A controller older than Latin-1 pairing texts may refuse all but
+	ASCII.'''
+	if not (low <= len(text) <= high):
+		return f'a driver {what} is {low} to {high} characters, not {len(text)}'
+	if not all(printable_latin1(c) for c in text):
+		return f'a driver {what} is printable Latin-1'
 	return None
 
 def pair_request_payload(driver_public:bytes, name:str, application:str, version:str, host:str) -> bytes:
@@ -85,8 +86,7 @@ def pair_request_payload(driver_public:bytes, name:str, application:str, version
 	for (what, low, high), text in zip(PAIR_FIELD_LIMITS, (name, application, version, host)):
 		if ((error := pair_text_error(what, text, low, high)) is not None):
 			raise ValueError(error)
-		raw = text.encode('utf-8')
-		out += bytes([len(raw)]) + raw
+		out += bytes([len(text)]) + text.encode('latin-1')
 	return out
 
 def pair_status_payload(status:int, controller_public:bytes=b'', proof:bytes=b'') -> bytes:

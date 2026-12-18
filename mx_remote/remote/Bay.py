@@ -1283,7 +1283,7 @@ class Bay(BayBase):
         serial = to.device.serial
         # The device's bay report holds each in 16 bytes, NUL included.
         def fits(name:str) -> bool:
-            return (name != '') and (len(name.encode()) < UNIT_LINK_NAME_LEN - 1) and ('\0' not in name)
+            return (name != '') and (len(name) < UNIT_LINK_NAME_LEN - 1) and ('\0' not in name)
         if not fits(serial) or not fits(to.bay_name):
             _LOGGER.warning(f"not linking {self} to {to}: its serial or bay name does not fit the bay report")
             return False

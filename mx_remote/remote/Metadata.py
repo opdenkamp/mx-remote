@@ -62,9 +62,9 @@ def next_index_interval() -> float:
     return INDEX_EVERY_MIN + random.random() * INDEX_EVERY_SPREAD
 
 def valid_long_name(name:str) -> bool:
-    '''Whether name is a long name: 16 to 32 bytes a port's metadata takes as a
-    value.'''
-    return (PORT_LONG_NAME_MIN <= len(name.encode('utf-8')) <= PORT_LONG_NAME_MAX) and valid_metadata_value(name)
+    '''Whether name is a long name: 16 to 32 characters a port's metadata takes
+    as a value.'''
+    return (PORT_LONG_NAME_MIN <= len(name) <= PORT_LONG_NAME_MAX) and valid_metadata_value(name)
 
 def _long_name_of(fields:tuple[PortMetadataField, ...]) -> str|None:
     '''The value of _name in fields, the first when it repeats.'''
@@ -83,10 +83,10 @@ class MetadataRefused(ValueError):
     starting with _, or a long name other than 16 to 32 bytes.'''
 
 RESERVED = 'a port metadata key starting with _ is the system\'s'
-LONG_NAME = 'a long name is 16-32 bytes of UTF-8 without control characters, " or \\'
+LONG_NAME = 'a long name is 16-32 characters of printable Latin-1'
 
 INVALID = ('port metadata is at most 16 fields of at most 1024 bytes together, each key 1-31 characters of A-Z, '
-           'a-z, 0-9, _ and -, each value 1-255 bytes of UTF-8 without control characters, " or \\')
+           'a-z, 0-9, _ and -, each value 1-255 characters of printable Latin-1')
 
 @dataclass
 class _IndexPull:

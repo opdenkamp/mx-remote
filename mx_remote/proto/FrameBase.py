@@ -13,6 +13,7 @@ from functools import cached_property
 import time
 from .Constants import MXR_OPCODE_VERSIONS, MXR_PROTOCOL_VERSION, DeviceFeature
 from .FrameHeader import FrameHeader
+from .Text import wire_field
 from ..Interface import DeviceBase, DeviceRegistry, BayBase
 from ..Uid import MxrDeviceUid
 
@@ -23,14 +24,13 @@ MANAGEMENT_ONLY_SINCE = 0x2F
 only from management.'''
 
 def append_payload_str(payload:list[int], value:str, sz:int) -> list[int]:
-    '''Append a fixed-size ASCII string to a payload byte list, zero-padded to sz.
+    '''Append a fixed-size Latin-1 string to a payload byte list, zero-padded to sz.
 
     The wire fields are fixed width and carry no terminator of their own, so a
     value that fills the field completely is written without one - truncate to
     the field's own size rather than a constant, or the field overruns into its
     neighbour.'''
-    encoded = value.encode('ascii', errors='replace')[0:sz]
-    return payload + list(encoded) + [ 0 for _ in range(sz - len(encoded))]
+    return payload + list(wire_field(value, sz))
 
 class FrameBase:
     ''' Base class for decoded mx_remote frames '''

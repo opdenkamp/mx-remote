@@ -16,6 +16,7 @@ from ..compat import override
 from .Constants import (OneIPSdpClockMode, OneIPSdpClockState, OneIPSdpEncoding, OneIPSdpFlag,
                         OneIPSdpMediaClock, OneIPSdpRefClock)
 from .FrameBase import FrameBase
+from .Text import mixed_text
 from ..Interface import DeviceRegistry, OneIPSinkSdp, _wire_enum
 from ..Uid import MxrDeviceUid
 
@@ -83,7 +84,10 @@ class SinkSdpReport(NamedTuple):
     at: float
 
 def _cstr(data:bytes) -> str:
-    return data.split(b'\0', 1)[0].decode('ascii', errors='replace')
+    '''A name an output took from a description: a third party's s= line can be
+    UTF-8, so a C2 or C3 byte with a continuation byte after it is one
+    character, and every other byte is Latin-1.'''
+    return mixed_text(data, wide=False)
 
 class FrameV2IPSinkSdp(FrameBase):
     '''A OneIP output's report of what it plays from a session description, or a

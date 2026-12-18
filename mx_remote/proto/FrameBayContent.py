@@ -11,6 +11,7 @@ from functools import cached_property
 from ..compat import override
 from .Constants import BAY_CONTENT_KEY_MAX, BAY_CONTENT_VALUE_MAX
 from .FrameBase import FrameBase
+from .Text import mixed_text, printable_latin1
 from ..Interface import BayBase, BayContent, BayContentField
 
 # The input's port is a u16 at 0, and every field behind it is a key and a
@@ -28,12 +29,11 @@ def clean_key(raw:bytes) -> str:
     return bytes(b for b in raw if b in _KEY_BYTES)[:BAY_CONTENT_KEY_MAX].decode('ascii')
 
 def clean_value(raw:bytes) -> str:
-    '''A value as a unit keeps it: control characters, " and \\ dropped, then
-    every byte that is not part of a valid UTF-8 character, then the rest cut to
-    BAY_CONTENT_VALUE_MAX bytes before a character that would not fit whole.'''
-    kept = bytes(b for b in raw if (b >= 0x20) and (b not in (0x7F, ord('"'), ord('\\'))))
-    text = kept.decode('utf-8', errors='ignore')
-    return text.encode('utf-8')[:BAY_CONTENT_VALUE_MAX].decode('utf-8', errors='ignore')
+    '''A value as a unit keeps it: read as UTF-8 where a valid character starts
+    and as Latin-1 elsewhere (mixed_text()), every character that is not
+    printable Latin-1 dropped, and the rest cut to BAY_CONTENT_VALUE_MAX
+    characters.'''
+    return ''.join(c for c in mixed_text(raw, wide=True) if printable_latin1(c))[:BAY_CONTENT_VALUE_MAX]
 
 class FrameBayContent(FrameBase):
     '''What the source on one of the sender's inputs is showing.'''

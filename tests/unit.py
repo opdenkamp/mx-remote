@@ -32,7 +32,7 @@ def uid(n):
     return bytes([n]) * 16
 
 def name(s, sz=16):
-    b = s.encode('ascii')[:sz]
+    b = s.encode('latin-1')[:sz]
     return b + bytes(sz - len(b))
 
 def frame(sender, opcode, payload, protocol=0x2C):
@@ -184,10 +184,10 @@ print('refusals    : old units, non-units and networks a unit cannot hold')
 
 HDMI_OUT, HDMI_IN = (1 << 0), (1 << 1)
 
-def bay_rec(port, mode, num, port_name, user_name, features=None):
+def bay_rec(port, mode, num, port_name, user_name, features=None, signal='1080p'):
     if (features is None):
         features = HDMI_OUT if mode == 1 else HDMI_IN
-    return bytes([port, mode, num, 0, 0]) + name(port_name) + name(user_name) + name('1080p') \
+    return bytes([port, mode, num, 0, 0]) + name(port_name) + name(user_name) + name(signal) \
         + struct.pack('<I', 0) + struct.pack('<I', features)
 
 def hello_as(sender, protocol, serial, features=UNIT, model='ONEIP'):
@@ -242,6 +242,14 @@ member = hello_as(uid(0x45), 0x38, 'PA0001', DeviceFeature.MESH, model='PROAMP8'
 rx(uid(0x45), 0x02, bay_rec(1, 1, 1, 'Output 1', 'Amp'))
 assert call(member.get_by_portnum(1).link_bay(zone)) is True, 'a member that is not a OneIP unit'
 command()
+# Names are Latin-1, one byte per character, so a bay report carries 15 of any.
+latin = hello_as(uid(0x46), 0x38, 'LT0001')
+rx(uid(0x46), 0x02, bay_rec(1, 1, 1, '\u00e9' * 15, 'L\u00e4tin', signal='1080p \u00b0'))
+lb = latin.get_by_portnum(1)
+assert (lb.bay_name, lb.user_name, lb.signal_type) == ('\u00e9' * 15, 'L\u00e4tin', '1080p \u00b0'), \
+    (lb.bay_name, lb.user_name, lb.signal_type)
+assert call(out3.link_bay(latin.get_by_portnum(1))) is True, 'a 15-character Latin-1 bay name'
+assert command()[39:56] == b'\xe9' * 15 + bytes(2)
 print('bay links   : both ends named, from 0x38 on any device, refused where the report cannot carry them')
 
 # A link record shows on its bay as reported, also when it names a device
@@ -252,6 +260,8 @@ rx(uid(0x40), 0x03, link_rec(3, 'P8SN1271208', 'Output 1'))
 assert out3.linked_bay is None, 'no device has that serial'
 assert out3.link_configured, 'an unresolved link was hidden'
 assert (out3.link.serial, out3.link.linked_bay_name) == ('P8SN1271208', 'Output 1')
+rx(uid(0x40), 0x03, link_rec(3, 'P8SN\u00e9', 'Zone \u00e9'))
+assert (out3.link.serial, out3.link.linked_bay_name) == ('P8SN\u00e9', 'Zone \u00e9'), 'Latin-1'
 rx(uid(0x40), 0x03, link_rec(3, '', 'Output 1'))
 assert not out3.link_configured, 'a record without a serial names no far end'
 print('link record : shown as reported, resolved or not')
@@ -342,7 +352,18 @@ assert p[104:] == bytes([1, 1, 1, 1, 0, 0, 0, 0]), p[104:].hex()
 
 # A status a unit couldn't send is refused before anything is sent.
 refused(mx.send_unit_status(UnitStatus(temperatures=(1,) * 7)), 'seven temperatures')
-refused(mx.send_unit_status(UnitStatus(status_message='m' * 49)), 'a message over 48 bytes')
+refused(mx.send_unit_status(UnitStatus(status_message='m' * 49)), 'a message over 48 characters')
+refused(mx.send_unit_status(UnitStatus(status_message='\u00e9' * 49)), 'a message over 48 characters')
+# The message is Latin-1, one byte per character, '?' for any other.
+assert call(mx.send_unit_status(UnitStatus(status_message='\u00e9' * 47 + '\u20ac'))) is True
+p = sent.pop()[24:]
+assert p[56:104] == b'\xe9' * 47 + b'?', p[56:104].hex()
+rx(uid(0x25), 0x4F, p)
+assert peer.unit_status.status_message == '\u00e9' * 47 + '?', peer.unit_status.status_message
+# Every byte received reads as the character of its value, C1 included.
+p = p[:56] + b'\x85\x9f\xa0'.ljust(48, b'\0') + p[104:]
+rx(uid(0x25), 0x4F, p)
+assert peer.unit_status.status_message == '\x85\x9f\xa0', peer.unit_status.status_message
 refused(mx.send_unit_status(UnitStatus(status_message='m\0')), 'a message holding a NUL')
 assert call(mx.send_unit_status(UnitStatus(temperatures=(1,) * 6))) is True, 'six temperatures fit'
 sent.pop()

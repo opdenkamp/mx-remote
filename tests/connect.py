@@ -72,6 +72,11 @@ p = bytearray(p8_connect(2, 1)); p[72:76] = struct.pack('<i', -1)
 rx(0x04, bytes(p))
 assert out2.p8_device.remote_mode == -1, out2.p8_device.remote_mode
 
+p = bytearray(p8_connect(2, 1)); p[20:36] = b'PROAMP\xb2'.ljust(16, b'\0')
+rx(0x04, bytes(p))
+assert out2.p8_device.model == 'PROAMP\u00b2', 'a text is Latin-1'
+rx(0x04, p8_connect(2, 1))
+
 rx(0x04, p8_connect(2, 1)[:95])
 assert out2.p8_device is None, 'a frame too short to hold it'
 assert out2.hpd_detected, 'a short connect frame was not applied'

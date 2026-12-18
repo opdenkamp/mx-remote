@@ -24,7 +24,7 @@ def poison(n, seed=0):
 
 def rc(rc_target=2, ip='192.0.2.40', flags=0b1101, status=3, name='Sky'):
     ipb = bytes(int(x) for x in ip.split('.')) if ip else bytes(4)
-    nb = name.encode('ascii')[:16]; nb = nb + bytes(16 - len(nb))
+    nb = name.encode('latin-1')[:16]; nb = nb + bytes(16 - len(nb))
     p = (UID
          + bytes([rc_target]) + poison(3, 1)     # 16..20  ONE byte + 3 padding
          + ipb                                   # 20..24  network order
@@ -133,6 +133,16 @@ assert call(unit.set_rc_settings(ip=None)) is True
 p = sent[-1][24:]
 assert p[20:24] == bytes(4) and p[16] == 2 and p[24] == 0b1001, 'ip=None did not clear the address'
 print('partial     : what is left out is sent as reported')
+
+# The status name is Latin-1, one byte per character and '?' for any other,
+# and 15 characters long at most.
+assert call(unit.set_rc_settings(status_name='\u00e9' * 14 + '\u20ac')) is True
+assert sent[-1][24 + 28:24 + 44] == b'\xe9' * 14 + b'?\0', sent[-1][24 + 28:24 + 44].hex()
+n = len(sent)
+assert call(unit.set_rc_settings(status_name='\u00e9' * 16)) is False and len(sent) == n, '16 characters'
+rx_rc(UNIT, UNIT, rc_target=2, name='Caf\u00e9')
+assert unit.rc_settings.status_name == 'Caf\u00e9', unit.rc_settings.status_name
+print('latin-1     : the status name one byte per character, both ways')
 
 pending = hello(bytes([0x52]) * 16, D.ONEIP_SINK)
 unnamed = hello(bytes([0x53]) * 16, D.ONEIP_SINK)

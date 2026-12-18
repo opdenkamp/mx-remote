@@ -498,7 +498,7 @@ BAY_CONTENT_KEY_MAX = 31
 """The most bytes in a BayContentField key."""
 
 BAY_CONTENT_VALUE_MAX = 255
-"""The most bytes in a BayContentField value, UTF-8 encoded."""
+"""The most characters in a BayContentField value."""
 
 class OsdSyncWhat(IntFlag):
 	'''What an overlay sync copies.'''
@@ -533,7 +533,7 @@ class OsdMessagePriority(IntEnum):
 	'''Before them.'''
 
 OSD_MESSAGE_TEXT_MAX = 255
-"""The longest message text a unit takes, in bytes."""
+"""The longest message text a unit takes, in characters."""
 
 class OsdSyncState(IntEnum):
 	'''How far a unit has got with taking an overlay sync.'''
@@ -693,10 +693,11 @@ OSD_SYNC_RECORDS_MAX = 128
 """The most settings one overlay sync carries."""
 
 OSD_SYNC_FONT_MAX = 31
-"""The longest caption font name, in bytes."""
+"""The longest caption font name, in characters."""
 
 OSD_SYNC_TEXT_MAX = 360
-"""The longest caption text a unit shows, in bytes. It cuts a longer one short."""
+"""The longest caption text a unit shows, in characters. It cuts a longer one
+short."""
 
 OSD_SYNC_IMAGE_MAX = 512 * 1024
 """The largest logo image a unit takes, in bytes."""
@@ -1527,7 +1528,8 @@ MESH_REPLACE_UNITS_MAX = 32
 of every controller together."""
 
 MESH_REPLACE_NAME_MAX = 16
-"""The most bytes of a bay name a replaceable unit's record carries."""
+"""The most Latin-1 characters of a bay name a replaceable unit's record
+carries."""
 
 MESH_CONFIG_MAX = 1984
 """The most bytes a unit's kept settings take, as they are carried: each setting
@@ -1562,7 +1564,7 @@ PORT_METADATA_KEY_MAX = 31
 """The longest key of a port's metadata, in characters."""
 
 PORT_METADATA_VALUE_MAX = 255
-"""The longest value of a port's metadata, in bytes of UTF-8."""
+"""The longest value of a port's metadata, in characters."""
 
 PORT_LONG_NAME_KEY = '_name'
 """The port metadata key holding a bay's long name.
@@ -1571,15 +1573,15 @@ A key starting with _ is the system's: Remote.port_metadata() does not show
 one and Remote.set_port_metadata() neither sets nor drops one."""
 
 BAY_NAME_WIRE_MAX = 15
-"""The longest bay name the mesh's other frames carry, in bytes: a rename and a
-bay's status keep a longer one's first this many."""
+"""The longest bay name the mesh's other frames carry, in characters: a rename
+and a bay's status keep a longer one's first this many."""
 
 PORT_LONG_NAME_MIN = BAY_NAME_WIRE_MAX + 1
-"""The shortest long name, in bytes: a name of up to BAY_NAME_WIRE_MAX is
+"""The shortest long name, in characters: a name of up to BAY_NAME_WIRE_MAX is
 carried whole by every frame."""
 
 PORT_LONG_NAME_MAX = 32
-"""The longest long name, in bytes."""
+"""The longest long name, in characters."""
 
 MESH_TOKEN_PROTOCOL = 0x35
 '''The protocol version from which a unit holds a membership token: it reads

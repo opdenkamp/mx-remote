@@ -8,6 +8,7 @@
 
 from functools import cached_property
 from .FrameBase import FrameBase
+from .Text import wire_text
 from ..Interface import BayBase, ConnectReport, ConnectStatus, P8ModelInfo
 import ipaddress
 
@@ -42,7 +43,7 @@ class FrameConnectStatus(FrameBase):
             return None
         m = self.payload[_P8_MODEL_INFO_AT:_P8_MODEL_INFO_AT + _P8_MODEL_INFO_SIZE]
         def text(at:int) -> str:
-            return m[at:at + _P8_TEXT_LEN].split(b'\0', 1)[0].decode('ascii', errors='replace')
+            return wire_text(m[at:at + _P8_TEXT_LEN])
         def i32(at:int) -> int:
             return int.from_bytes(m[at:at + 4], 'little', signed=True)
         def ip(at:int) -> str:

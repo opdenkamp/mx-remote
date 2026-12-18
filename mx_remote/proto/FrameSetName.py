@@ -8,6 +8,7 @@
 
 from .Constants import MXR_DEVICE_NAME_LEN
 from .FrameBase import FrameBase
+from .Text import wire_bytes, wire_field, wire_text
 from ..Interface import DeviceRegistry, BayBase, DeviceBase, MxrDeviceUid
 
 # mxr_bay_name_data is ALIGN(8): uid at 0, u16 port at 16, 16-byte name at 18,
@@ -15,9 +16,9 @@ from ..Interface import DeviceRegistry, BayBase, DeviceBase, MxrDeviceUid
 _WIRE_SIZE = 40
 
 def stored_name(name:str) -> str:
-    '''The name as a unit will store it: 15 ASCII characters, since it keeps 15
-    bytes of the 16-byte field and the last is its terminator.'''
-    return name[:MXR_DEVICE_NAME_LEN - 1].encode('ascii', errors='replace').decode('ascii')
+    '''The name as a unit will store it: 15 Latin-1 characters, since it keeps
+    15 bytes of the 16-byte field and the last is its terminator.'''
+    return wire_text(wire_bytes(name, MXR_DEVICE_NAME_LEN - 1))
 
 class FrameSetName(FrameBase):
     '''Change a bay name.'''
@@ -28,7 +29,7 @@ class FrameSetName(FrameBase):
         # terminates, so a name filling the field is stored one short. Sending
         # all 16 means the bay ends up named something other than what was
         # asked for, with success reported either way.
-        name_bytes = stored_name(name).encode('ascii').ljust(MXR_DEVICE_NAME_LEN, b'\x00')
+        name_bytes = wire_field(stored_name(name), MXR_DEVICE_NAME_LEN)
         payload = target.device.remote_id.byte_value + \
             bytes([(target.port >> 0) & 0xFF, (target.port >> 8) & 0xFF]) + \
             name_bytes

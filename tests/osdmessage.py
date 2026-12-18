@@ -53,7 +53,7 @@ def call(coro):
     return asyncio.run(coro)
 
 def message(kind, target, flags, logo, priority, text, length=None):
-    t = text.encode()
+    t = text.encode('latin-1')
     return (bytes([2, kind, 0, 0]) + target + bytes([flags, logo & 0xFF, priority, 0xA5])
             + struct.pack('<H', len(t) if (length is None) else length) + t)
 
@@ -102,13 +102,20 @@ assert call(out.clear_osd_message()) is True
 assert sent[-1][24:] == bytes([2, 5, 0, 0]) + uid(0x10) + bytes(6), sent[-1][24:].hex()
 assert call(out.show_osd_message('x' * OSD_MESSAGE_TEXT_MAX, logo=5)) is True
 assert call(out.show_osd_message('', logo=0, priority=P.LOW)) is True
-print('write       : show, clear and request, the text unterminated')
+# The text is Latin-1, one byte per character, '?' for any other.
+assert call(out.show_osd_message('\u00e9' * (OSD_MESSAGE_TEXT_MAX - 1) + '\u20ac')) is True
+assert sent[-1][24 + 26:] == b'\xe9' * (OSD_MESSAGE_TEXT_MAX - 1) + b'?', 'a message in Latin-1'
+assert sent[-1][24 + 24:24 + 26] == struct.pack('<H', OSD_MESSAGE_TEXT_MAX)
+rx(uid(0x10), 0x53, message(6, uid(0x10), int(F.SET | F.SHOWN | F.SUPPORTED), -1, 2, 'Caf\u00e9 \xa0'))
+assert out.osd_message.text == 'Caf\u00e9 \xa0', out.osd_message
+print('write       : show, clear and request, the text unterminated and in Latin-1')
 
 def refused(coro, why):
     n = len(sent)
     assert call(coro) is False, why
     assert len(sent) == n, f'{why}: refused, but transmitted anyway'
-refused(out.show_osd_message('x' * (OSD_MESSAGE_TEXT_MAX + 1)), 'a text over 255 bytes')
+refused(out.show_osd_message('x' * (OSD_MESSAGE_TEXT_MAX + 1)), 'a text over 255 characters')
+refused(out.show_osd_message('\u00e9' * (OSD_MESSAGE_TEXT_MAX + 1)), 'a text over 255 characters')
 refused(out.show_osd_message('a\nb'), 'a control character')
 refused(out.show_osd_message('x', logo=6), 'a logo past 5')
 refused(out.show_osd_message('x', logo=-2), 'a logo below -1')

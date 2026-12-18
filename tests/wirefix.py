@@ -458,6 +458,8 @@ for stamp, payload, cls in ((0x06, net_0x06(), NetworkPortStatusImplPre12),
     assert isinstance(st, cls), (hex(stamp), type(st).__name__)
     assert st.name == 'sgmii', (hex(stamp), st.name)
     assert st.port == 1, (hex(stamp), st.port)
+for stamp, payload in ((0x12, net_0x12(name=b'p\xf6rt')), (0x22, net_0x22(name=b'p\xf6rt'))):
+    assert stamped(0x29, payload, stamp).status.name == 'p\u00f6rt', 'a name is Latin-1'
 print('0x29 net    : 0x06, 0x12, 0x21 and 0x22 each decode by their own layout')
 
 # The oldest form carries no address at all. Reporting one means reading bytes
@@ -629,6 +631,12 @@ assert p[2:18] == LONG.encode()[:16], p[2:18]
 assert p[18:34] == b'0123456789ABCDE\0', p[18:34]
 assert p[34:50] == b'0123456789ABCDE\0', p[34:50]
 print('hello       : the serial and version keep a terminator')
+
+# The name goes out in Latin-1, one byte per character, '?' for any other.
+latin_mx = mx_remote.Remote(open_connection=False, name='Caf\u00e9 \u20ac', serial='SN1', version='1')
+latin_mx._uid = mx._uid
+assert FrameHello.construct(mxr=latin_mx).frame[24 + 2:24 + 18] == b'Caf\xe9 ?'.ljust(16, b'\0')
+print('hello       : the name in Latin-1')
 
 # ------------------------------------------- a stranger's frame is not acted on
 # A device announces itself before it sends anything else. A frame from a uid

@@ -121,9 +121,9 @@ dev = device(mx, PEER)
 assert dev.raw_name == name, dev.raw_name
 assert dev.raw_version == b'4.8\xb1-7', dev.raw_version
 assert dev.raw_serial == b'RAW0001', dev.raw_serial
+assert (dev.name, dev.version) == ('Caf\u00e9 lounge 1234', '4.8\u00b1-7'), 'names are Latin-1'
 
-# Both bytes outside ASCII decode to the same replacement character, so only
-# the raw name tells this hello apart from the last.
+# A name that differs only outside ASCII is a new name.
 seen.changed = 0
 feed(mx, PEER, HELLO, raw_hello(b'Caf\xe8 lounge 1234', b'4.8\xb1-7'))
 assert seen.changed == 1, 'a renamed device was not reported changed'

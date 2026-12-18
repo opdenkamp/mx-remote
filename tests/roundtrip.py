@@ -132,6 +132,17 @@ f = decode(FrameSetName.construct(mxr=mx, target=out_bay, name='ABCDEFGHIJKLMNO'
 assert f.name == 'ABCDEFGHIJKLMNO', repr(f.name)
 print('0x22 : a 15-char name is unchanged ->', repr(f.name))
 
+# A name is Latin-1, one byte per character and '?' for any other, so a unit
+# keeps 15 characters of any.
+f = FrameSetName.construct(mxr=mx, target=out_bay, name='\u00e9' * 14 + '\u20ac\u00e9')
+assert f.frame[24 + 18:24 + 34] == b'\xe9' * 14 + b'?\0', f.frame[24 + 18:24 + 34].hex()
+assert decode(f).name == '\u00e9' * 14 + '?', repr(decode(f).name)
+assert asyncio.run(out_bay.set_name('\u00e9' * 16)) is True
+assert out_bay.user_name == '\u00e9' * 15, repr(out_bay.user_name)
+f = FrameSetName.construct(mxr=mx, target=out_bay, name='a\x85b\nc\x7fd')
+assert f.frame[24 + 18:24 + 26] == b'a?b?c?d\0', 'a control character goes out as ?'
+print('0x22 : a Latin-1 name, 15 characters kept')
+
 # --- 0x34 BAY_EDID_PROFILE: uid then a bare u16 profile at 16. No port field,
 #     because the receiver applies it to MBAY_ID_0, its own input bay.
 PROFILE = EdidProfile.TEMPLATE_4K

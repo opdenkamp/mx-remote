@@ -12,6 +12,7 @@ import struct
 from ..compat import override
 from .Constants import UNIT_MAX_TEMPERATURES, UNIT_POWER_SAVE_LEVELS, UnitFlag, UnitPowerSave
 from .FrameBase import FrameBase
+from .Text import wire_field, wire_text
 from ..Interface import DeviceRegistry, UnitNetConfig, UnitStatus
 
 # mxr_unit_status, 108 bytes of fields that ALIGN(8) rounds up to 112:
@@ -35,7 +36,7 @@ UNIT_STATUS_SIZE = _POWER_SAVE_AT + UNIT_POWER_SAVE_LEVELS
 UNIT_STATUS_SENT = 112
 '''Width of the report a unit sends, padding included.'''
 UNIT_STATUS_MESSAGE_LEN = 48
-'''Bytes of the status message, not NUL-terminated when full.'''
+'''Latin-1 characters of the status message, not NUL-terminated when full.'''
 
 def parse_net_config(data:bytes) -> UnitNetConfig:
     '''Five addresses in network byte order, 20 bytes.'''
@@ -57,7 +58,7 @@ class FrameUnitStatus(FrameBase):
         p += struct.pack('<HBBBB', status.fan_rpm or 0, status.fan_duty, status.status, status.net_revert_s,
                          len(temperatures))
         p += struct.pack(f'<{len(temperatures)}b', *temperatures).ljust(UNIT_MAX_TEMPERATURES, b'\0')
-        p += status.status_message.encode('utf-8').ljust(UNIT_STATUS_MESSAGE_LEN, b'\0')
+        p += wire_field(status.status_message, UNIT_STATUS_MESSAGE_LEN)
         p += bytes(int(level) for level in status.power_save[:UNIT_POWER_SAVE_LEVELS])
         return FrameBase.construct_base(mxr=mxr, opcode=0x4F, payload=p.ljust(UNIT_STATUS_SENT, b'\0'))
 
@@ -73,7 +74,7 @@ class FrameUnitStatus(FrameBase):
         # nothing about them, not that it supports none.
         power_save = () if (len(self.payload or b'') < UNIT_STATUS_SIZE) else \
             tuple(UnitPowerSave(b) for b in p[_POWER_SAVE_AT:UNIT_STATUS_SIZE])
-        message = p[_MESSAGE_AT:_POWER_SAVE_AT].split(b'\0', 1)[0].decode('ascii', errors='replace')
+        message = wire_text(p[_MESSAGE_AT:_POWER_SAVE_AT])
         return UnitStatus(flags=flags, uptime=uptime,
                           boot_count=(boots if (UnitFlag.BOOT_COUNT in flags) else None),
                           reboot_count=reboots, encoder_health=encoder, decoder_health=decoder,

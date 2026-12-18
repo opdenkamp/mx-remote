@@ -9,6 +9,7 @@
 from functools import cached_property
 from ..compat import override
 from .FrameBase import FrameBase
+from .Text import wire_text
 from ..Interface import DeviceRegistry, TimeZone
 
 # Payload: the IANA name in a 48-byte field, then the POSIX rule in a 64-byte
@@ -57,10 +58,8 @@ class FrameTimeZone(FrameBase):
         p = self.payload
         if (p is None) or (len(p) < (TIME_ZONE_NAME_LEN + TIME_ZONE_RULE_LEN)):
             return None
-        def field(raw:bytes) -> str:
-            return raw.split(b'\0', 1)[0].decode('utf-8', errors='replace')
-        return TimeZone(zone=field(p[:TIME_ZONE_NAME_LEN]),
-                        rule=field(p[TIME_ZONE_NAME_LEN:TIME_ZONE_NAME_LEN + TIME_ZONE_RULE_LEN]))
+        return TimeZone(zone=wire_text(p[:TIME_ZONE_NAME_LEN]),
+                        rule=wire_text(p[TIME_ZONE_NAME_LEN:TIME_ZONE_NAME_LEN + TIME_ZONE_RULE_LEN]))
 
     @override
     def process(self) -> None:

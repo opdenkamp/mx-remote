@@ -29,6 +29,7 @@ from .Constants import (OSD_SYNC_RECORDS_MAX, OSD_SYNC_SLOTS, DeviceFeature, Osd
                         OsdCaptionFormat, OsdMessageFlag, OsdMessagePriority, OsdSyncSize, OsdSyncState,
                         OsdSyncWhat, OsdPreviewAction)
 from .FrameBase import FrameBase
+from .Text import wire_bytes, wire_field, wire_text
 from ..Interface import (DeviceRegistry, OsdCaption, OsdLogo, OsdMessage, OsdSync, OsdSyncEntry, OsdSyncReport,
                          OsdSyncRequest, OsdSyncSetting, OsdSyncSlot, OsdSyncValue, _wire_enum)
 from ..Uid import MxrDeviceUid
@@ -103,8 +104,6 @@ def osd_crc32(data:bytes) -> int:
 def _header(kind:int, seq:int, target:MxrDeviceUid) -> bytes:
     return bytes([OSD_SYNC_VERSION, kind]) + struct.pack('<H', seq) + target.byte_value
 
-def _cstr(data:bytes) -> str:
-    return data.split(b'\0', 1)[0].decode('utf-8', errors='replace')
 
 class OsdReportFrom(NamedTuple):
     '''A unit's report on taking a sync, for the registry, which ends a
@@ -174,8 +173,8 @@ class FrameV2IPOsdSync(FrameBase):
     def construct_report(mxr:DeviceRegistry, target:MxrDeviceUid, report:OsdSyncReport,
                          to:object=None) -> FrameBase|None:
         '''A report from target, the unit taking the sync, its reason cut to 63
-        bytes at a character boundary and NUL padded.'''
-        reason = report.reason.encode('utf-8')[:_REPORT_REASON_MAX].decode('utf-8', errors='ignore').encode('utf-8')
+        Latin-1 characters and NUL padded.'''
+        reason = wire_bytes(report.reason, _REPORT_REASON_MAX)
         p = (_header(OSD_KIND_REPORT, report.seq, target) + bytes([int(report.state), 0])
              + struct.pack('<HH', report.written, report.refused) + reason)
         return FrameBase.construct_base(mxr=mxr, opcode=0x53, payload=p.ljust(_REPORT_SIZE, b'\0'), target=to)
@@ -184,16 +183,16 @@ class FrameV2IPOsdSync(FrameBase):
     def construct_setting(mxr:DeviceRegistry, target:MxrDeviceUid, seq:int, index:int, records:int,
                           entry:OsdSyncEntry, to:object=None) -> FrameBase|None:
         '''Setting index of a sync of records, for the unit target. A caption's
-        font and text are written as given, so the caller keeps the font under
-        32 bytes and the text to what a u16 length counts.'''
+        font and text are written in Latin-1, so the caller keeps the font under
+        32 characters and the text to what a u16 length counts.'''
         value = entry.value
         kind = OSD_SETTING_CAPTION if isinstance(value, OsdCaption) else \
             OSD_SETTING_LOGO if isinstance(value, OsdLogo) else OSD_SETTING_BACKGROUND
         p = (_header(OSD_KIND_SETTING, seq, target) + struct.pack('<HHBBHH', index, records, kind, int(entry.size),
                                                                   entry.layers, entry.set))
         if isinstance(value, OsdCaption):
-            text = value.text.encode('utf-8')
-            p += (value.font.encode('utf-8').ljust(_FONT_LEN, b'\0')[:_FONT_LEN]
+            text = wire_bytes(value.text)
+            p += (wire_field(value.font, _FONT_LEN)
                   + struct.pack('<HhhhBBIH', value.size, value.x, value.y, value.wrap, int(value.align),
                                 int(value.format), value.colour, len(text)) + text)
         elif isinstance(value, OsdLogo):
@@ -304,9 +303,9 @@ class FrameV2IPOsdSync(FrameBase):
             text = body[_CAPTION_SIZE:]
             if (len(text) < length):
                 return None
-            value = OsdCaption(font=_cstr(body[:_FONT_LEN]), size=fsize, x=x, y=y, wrap=wrap,
+            value = OsdCaption(font=wire_text(body[:_FONT_LEN]), size=fsize, x=x, y=y, wrap=wrap,
                                align=_wire_enum(OsdCaptionAlign, align), format=_wire_enum(OsdCaptionFormat, fmt),
-                               colour=colour, text=text[:length].decode('utf-8', errors='replace'))
+                               colour=colour, text=text[:length].decode('latin-1'))
         elif (kind == OSD_SETTING_LOGO) and (len(body) >= _LOGO_SIZE):
             logo, x, y = struct.unpack_from('<bxhh', body)
             value = OsdLogo(logo=logo, x=x, y=y)
@@ -327,7 +326,7 @@ class FrameV2IPOsdSync(FrameBase):
             return None
         written, refused = struct.unpack_from('<HH', p, 22)
         return OsdSyncReport(seq=self.seq or 0, state=_wire_enum(OsdSyncState, p[20]), written=written,
-                             refused=refused, reason=_cstr(p[26:_REPORT_SIZE]))
+                             refused=refused, reason=wire_text(p[26:_REPORT_SIZE]))
 
     @cached_property
     def message(self) -> OsdMessage|None:
@@ -341,7 +340,7 @@ class FrameV2IPOsdSync(FrameBase):
         if (len(text) < length):
             return None
         return OsdMessage(flags=OsdMessageFlag(flags), logo=logo, priority=_wire_enum(OsdMessagePriority, priority),
-                          text=text[:length].decode('utf-8', errors='replace'))
+                          text=text[:length].decode('latin-1'))
 
     @override
     def process(self) -> None:

@@ -65,10 +65,10 @@ def osd_content_refusal(content:OsdSyncContent) -> str|None:
         return f'an overlay sync of at most {OSD_SYNC_RECORDS_MAX} settings'
     for entry in content.entries:
         value = entry.value
-        if isinstance(value, OsdCaption) and (len(value.font.encode('utf-8')) > OSD_SYNC_FONT_MAX):
-            return f'a caption font of at most {OSD_SYNC_FONT_MAX} bytes'
-        if isinstance(value, OsdCaption) and (len(value.text.encode('utf-8')) > OSD_SYNC_TEXT_MAX):
-            return f'a caption text of at most {OSD_SYNC_TEXT_MAX} bytes'
+        if isinstance(value, OsdCaption) and (len(value.font) > OSD_SYNC_FONT_MAX):
+            return f'a caption font of at most {OSD_SYNC_FONT_MAX} characters'
+        if isinstance(value, OsdCaption) and (len(value.text) > OSD_SYNC_TEXT_MAX):
+            return f'a caption text of at most {OSD_SYNC_TEXT_MAX} characters'
         if isinstance(value, OsdLogo) and not (-1 <= value.logo <= 4):
             return 'a logo of -1 to 4'
     if (content.images is not None):

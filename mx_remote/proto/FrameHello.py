@@ -152,8 +152,6 @@ class FrameHello(FrameBase):
             self.mxr.on_mxr_update(self)
 
     def __eq__(self, other: Any) -> bool:
-        # The raw fields tell apart two names whose bytes outside ASCII decode
-        # to the same replacement character.
         return isinstance(other, FrameHello) and \
                 (self.protocol == other.protocol) and \
                 (self.raw_device_name == other.raw_device_name) and \

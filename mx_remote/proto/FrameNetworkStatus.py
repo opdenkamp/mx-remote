@@ -8,6 +8,7 @@
 
 from functools import cached_property
 from .FrameBase import FrameBase
+from .Text import wire_text
 from .Constants import decode_enum
 from ..compat import override
 from ..Interface import NetworkPortStatus, UtpLinkErrorStatus, UtpLinkSpeed, UtpCableStatus
@@ -135,7 +136,7 @@ class NetworkPortStatusImplPre22(NetworkPortStatus):
 
     @cached_property
     def name(self) -> str:
-        return self.data[112:128].split(b'\0',1)[0].decode('ascii', errors='replace')
+        return wire_text(self.data[112:128])
 
     @cached_property
     def ip(self) -> str:
@@ -211,7 +212,7 @@ class NetworkPortStatusImpl(NetworkPortStatus):
 
     @cached_property
     def name(self) -> str:
-        return self.data[4:20].split(b'\0',1)[0].decode('ascii', errors='replace')
+        return wire_text(self.data[4:20])
 
     @cached_property
     def mac_address(self) -> str|None:

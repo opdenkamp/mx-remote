@@ -70,6 +70,19 @@ assert (s.port, s.rate_hz, s.media_clock_offset, s.group) == (5004, 48000, 0x010
 assert (s.name, s.layout) == ('S' * 47, 'L' * 7), 'the last byte of each field is the terminator'
 print('decode      :', s)
 
+# A name is Latin-1, but one a third party's s= line carried can be UTF-8: a
+# C2 or C3 byte with a continuation byte after it is one character.
+def named(name, layout):
+    r = bytearray(report(uid(0x10)))
+    r[20 + 24:20 + 72] = name.ljust(48, b'\0')
+    r[20 + 72:20 + 80] = layout.ljust(8, b'\0')
+    return bytes(r)
+rx(uid(0x10), 0x52, named(b'Caf\xc3\xa9 Caf\xe9 \xe2\x82\xac \xc4\x80 \xc3', b'5.1\xc2\xb0'))
+s = out.oneip_sink_sdp
+assert (s.name, s.layout) == ('Caf\u00e9 Caf\u00e9 \u00e2\x82\u00ac \u00c4\x80 \u00c3', '5.1\u00b0'), \
+    (s.name, s.layout)
+print('names       : Latin-1, with UTF-8 of two bytes read as one character')
+
 # A command addressed to an output is not its report, and a report grows at the
 # back, so a short one reads as far as it goes.
 ctrl = hello(uid(0x11), 0x2E, DeviceFeature.ONEIP_SINK)
