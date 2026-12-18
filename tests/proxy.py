@@ -375,7 +375,12 @@ print('pairing     : EXPIRED after 10 minutes, then nothing until pair()')
 l, w = joined_link(0.0)
 l.on_datagram(result(ProxyStatus.NOT_PAIRED), '192.0.2.99', 5.0)
 assert l.joined and not l.pairing, 'a NOT_PAIRED from another host ended the session'
+seen = []
+l._report = lambda status, lease: seen.append((status, l.pairing, l.pair_status))
+assert l.pair_status is None
+l.pair_status = ProxyPairStatus.APPROVED        # as an earlier pairing left it
 l.on_datagram(result(ProxyStatus.NOT_PAIRED), CTRL, 5.0)
+assert seen == [(ProxyStatus.NOT_PAIRED, True, None)], f'NOT_PAIRED reported before pairing started: {seen}'
 assert not l.joined and l.pairing and w.sent[-1] == (PAIR_REQUEST, CTRL), 'a revoked client does not pair again'
 nonces.append(ND)
 l.on_datagram(APPROVED, CTRL, 5.1)

@@ -384,7 +384,8 @@ class ProxyLink:
         self.status:ProxyStatus|None = None
         '''The last join status reported, None before the first.'''
         self.pair_status:ProxyPairStatus|None = None
-        '''The last pairing status reported, None before the first.'''
+        '''The last pairing status reported, None before the first of the
+        current pairing.'''
         self.fingerprint = key_pair.fingerprint
         '''This client's fingerprint.'''
         self.mesh_uid:MxrDeviceUid|None = None
@@ -472,6 +473,7 @@ class ProxyLink:
         self._join = None
         self._session = None
         self._pairing = _Pairing(since=now, due=now)
+        self.pair_status = None
         self._ask(now)
 
     def _ask(self, now:float) -> None:
@@ -660,9 +662,11 @@ class ProxyLink:
             # No pairing for this client, or a revoked one: pair again with
             # the same key pair. A controller still holding the pairing
             # approves at once, so a forged one costs a round trip.
+            # Pairing starts before NOT_PAIRED is reported, so that the report
+            # finds it under way.
             self.address = address
-            self._set_status(code, None)
             self._start_pairing(now)
+            self._set_status(code, None)
             return
         if (j is not None) and (j.address == address):
             self._fail(j, code, now)
