@@ -532,15 +532,25 @@ state.
 
 ## Driver proxy
 
-A OneIP controller's driver proxy, which relays the mesh behind it to one client
-on its uplink: how a client finds one, joins it, and what the session holds.
+A OneIP controller's driver proxy, which relays the mesh behind it to the
+clients on its uplink: how a client finds one, pairs with it, joins it, and
+what the session holds.
 See [Behind a OneIP controller](configuration.md#behind-a-oneip-controller).
 
 ```{eval-rst}
 .. autoclass:: mx_remote.ProxyConfig
+   :members: fingerprint, controller_fingerprint
+
+.. autoclass:: mx_remote.ProxyKeyPair
+   :members: generate, private, public, fingerprint
+
+.. autofunction:: mx_remote.proxy_fingerprint
 
 .. autoclass:: mx_remote.remote.Proxy.ProxyLink
-   :members: address, uplink_uid, status, lease, joined, mesh_uid, name, serial, version
+   :members: address, uplink_uid, controller_key, status, pair_status, pairing, lease, joined, fingerprint, controller_fingerprint, mesh_uid, name, serial, version
+
+.. autoclass:: mx_remote.proto.Constants.ProxyPairStatus
+   :members:
 
 .. autoclass:: mx_remote.proto.Constants.ProxyStatus
    :members:

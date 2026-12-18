@@ -32,8 +32,8 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-# A client joined to a OneIP controller's driver proxy seals its traffic with
-# AES-256-GCM. Home Assistant ships it already.
+# A client of a OneIP controller's driver proxy pairs with X25519 and seals its
+# traffic with ChaCha20-Poly1305.
 proxy = ["cryptography>=42"]
 # Frame authentication signs, seals and pairs with X25519, HMAC-SHA256 and
 # ChaCha20.

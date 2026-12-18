@@ -4158,7 +4158,14 @@ class DeviceBase(ABC):
         joins to drive the mesh behind it rather than a unit to offer: it sent
         PROXY ANNOUNCE (0x59) under the uid of its hello within the last
         PROXY_ANNOUNCE_WINDOW seconds. Anyone can send one, so it marks the
-        device for discovery only; trust starts at a join.'''
+        device for discovery only; trust starts at pairing.'''
+
+    @property
+    @abstractmethod
+    def proxy_public_key(self) -> bytes|None:
+        '''The public key this driver proxy's last ANNOUNCE carried, None
+        while it is none or announces a version this library cannot pair
+        with.'''
 
     @property
     @abstractmethod
@@ -5421,18 +5428,39 @@ class MxrCallbacks:
         last; DeviceBase.proxy_controller says which from then on. '''
         pass
 
-    def on_proxy_found(self, uid:MxrDeviceUid, address:str, name:str, serial:str, version:str) -> None:
+    def on_proxy_found(self, uid:MxrDeviceUid, address:str, name:str, serial:str, version:str,
+                       public_key:bytes|None) -> None:
         ''' called when a device became a driver proxy: a OneIP controller at
-        'address' relaying the mesh behind it, which a client joins with
-        Remote(proxy=...). Called again when one that stopped announcing
+        'address' relaying the mesh behind it, which a client pairs with and
+        joins with Remote(proxy=...). 'public_key' is the controller's, for
+        ProxyConfig.controller_key once the user compared its fingerprint
+        (mx_remote.remote.Proxy.proxy_fingerprint) with the Drivers tab's;
+        None from a controller whose proxy version this library cannot pair
+        with, which is too old. Called again when one that stopped announcing
         announces again. '''
+        pass
+
+    def on_proxy_pair_status(self, status:'ProxyPairStatus', fingerprint:str,
+                             controller_fingerprint:str) -> None:
+        ''' called, with Remote(proxy=...), on every change of pairing, which
+        starts when the controller answers a join NOT_PAIRED: 'status' as the
+        controller answered, or EXPIRED. 'fingerprint' is this client's and
+        'controller_fingerprint' the pinned controller key's, both for the user
+        to compare with the controller's Drivers tab, the only defence
+        against a host posing as the controller. After APPROVED the client
+        joins. After EXPIRED and UNKNOWN_VERSION it stops asking until
+        Remote.proxy_pair(). '''
         pass
 
     def on_proxy_join_status(self, status:'ProxyStatus', lease:int|None) -> None:
         ''' called, with Remote(proxy=...), on every answer a join gets from
-        the controller and when the session ends without one: 'status'
-        JOINED with the lease in seconds, or why this client is not joined,
-        with lease None. It joins again by itself; BAD_PROOF wants a new key. '''
+        the controller, when the session ends without one, and when the
+        controller announces what this client cannot take: 'status' JOINED
+        with the lease in seconds, or why this client is not joined, with
+        lease None. It joins again by itself, and pairs again after
+        NOT_PAIRED. CONTROLLER_TOO_OLD and KEY_MISMATCH come from frames
+        anyone can send and change nothing; KEY_MISMATCH wants the user to
+        check the controller. '''
         pass
 
     def on_auth(self, event:Any) -> None:

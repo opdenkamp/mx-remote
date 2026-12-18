@@ -6,10 +6,10 @@
 ######################################################
 '''A OneIP controller's driver proxy, found on a flat network.
 
-On its uplink a controller sends a reduced hello under its uplink uid - no
-MANAGER, no bays - and PROXY ANNOUNCE (0x59) under the same uid every 10 s. The
-ANNOUNCE fixture is the controller's own published datagram (driver-proxy.md
-section 8), not one this library built.
+On its uplink a controller sends a reduced hello under its proxy uid - no
+MANAGER, no bays - and PROXY ANNOUNCE (0x59) under the same uid every 10 s,
+carrying its public key. The ANNOUNCE fixture is a dedicated controller's own
+published datagram, not one this library built.
 '''
 
 import os, struct, sys, logging
@@ -21,15 +21,17 @@ from mx_remote.proto.Factory import create_mxr_frame
 
 UPLINK = bytes.fromhex('c0' * 16)
 ADDR = ('192.0.2.40', 8811)
-ANNOUNCE = bytes.fromhex('50383600c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0590002000001')
+PC = bytes.fromhex('79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a')
+ANNOUNCE = bytes.fromhex('50383600c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0590022000002'
+                         '79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a')
 
 class Watching(mx_remote.MxrCallbacks):
     def __init__(self):
         self.events = []
     def on_proxy_controller_changed(self, dev, announced):
         self.events.append(('changed', dev.remote_id, announced, dev.proxy_controller))
-    def on_proxy_found(self, uid, address, name, serial, version):
-        self.events.append(('found', uid, address, name, serial, version))
+    def on_proxy_found(self, uid, address, name, serial, version, public_key):
+        self.events.append(('found', uid, address, name, serial, version, public_key))
     def on_device_config_complete(self, dev):
         self.events.append(('complete', dev.remote_id, dev.proxy_controller))
 
@@ -65,9 +67,9 @@ assert dev is not None and not dev.proxy_controller and not dev.configuration_co
 assert seen.events == []
 announce(mx, 101.0)
 assert seen.events == [('changed', uid, True, True),
-                       ('found', uid, ADDR[0], 'OneIP Controller', 'P8SN00001234', '1.1.0'),
+                       ('found', uid, ADDR[0], 'OneIP Controller', 'P8SN00001234', '1.1.0', PC),
                        ('complete', uid, True)], seen.events
-assert dev.proxy_controller and dev.configuration_complete
+assert dev.proxy_controller and dev.configuration_complete and dev.proxy_public_key == PC
 announce(mx, 111.0)
 assert len(seen.events) == 3, 'a repeated ANNOUNCE reports nothing'
 print('announce    : after the hello, reported once, complete with no bays')
@@ -136,8 +138,9 @@ announce(mx, 303.0)
 assert [e[0] for e in seen.events] == ['changed', 'found', 'complete'] and seen.events[2][2], seen.events
 print('announce    : after going offline, configured again by an ANNOUNCE only')
 
-# ---- any ANNOUNCE version marks: a controller this library cannot join
-# refuses with RESULT 5, which says why. Other sub-ops do not mark.
+# ---- any ANNOUNCE version marks; one this library cannot pair with is found
+# without a public key, which says the controller is too old. Other sub-ops do
+# not mark.
 mx, seen, _ = fresh()
 hello(mx, 400.0)
 def proxy(payload):
@@ -148,9 +151,23 @@ for what, payload in (('a JOIN', b'\x01\x01' + bytes(16)), ('no version', b'\x00
     announce(mx, 401.0, proxy(payload))
     assert not mx.get_by_uid(uid).proxy_controller, f'{what} marked a proxy'
 assert seen.events == []
-announce(mx, 402.0, proxy(b'\x00\x02'))
-assert mx.get_by_uid(uid).proxy_controller, 'an ANNOUNCE of version 2 did not mark'
-print('announce    : sub-op 0 of any version marks, nothing else')
+announce(mx, 402.0, proxy(b'\x00\x01'))
+assert mx.get_by_uid(uid).proxy_controller, 'an ANNOUNCE of version 1 did not mark'
+assert seen.events[1] == ('found', uid, ADDR[0], 'OneIP Controller', 'P8SN00001234', '1.1.0', None), seen.events
+assert mx.get_by_uid(uid).proxy_public_key is None
+announce(mx, 403.0)
+assert mx.get_by_uid(uid).proxy_public_key == PC, 'the key of a later ANNOUNCE was not kept'
+mx._lapse_proxies(403.0 + 30.0)
+assert mx.get_by_uid(uid).proxy_public_key is None, 'a lapsed proxy still has a key'
+mx2, seen2, _ = fresh()
+hello(mx2, 0.0)
+announce(mx2, 1.0, proxy(b'\x00\x02' + PC[:31]))
+assert seen2.events[1][-1] is None, 'a short version 2 ANNOUNCE gave a key'
+mx2, seen2, _ = fresh()
+hello(mx2, 0.0)
+announce(mx2, 1.0, proxy(b'\x00\x03' + PC))
+assert seen2.events[1][-1] is None, 'an ANNOUNCE of another version gave a key'
+print('announce    : sub-op 0 of any version marks, with the key of version 2 only')
 
 # ---- a unit without an ANNOUNCE is no proxy
 mx, seen, _ = fresh()

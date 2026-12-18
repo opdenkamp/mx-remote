@@ -4,33 +4,39 @@
 ## author: Lars Op den Kamp (lars@opdenkamp-it.nl)  ##
 ## copyright (c) 2021-2026 Op den Kamp IT Solutions ##
 ######################################################
-'''A client joined to a OneIP controller's driver proxy.
+'''A client paired with and joined to a OneIP controller's driver proxy.
 
-The controller relays its mesh to one client on its uplink, by unicast on
-PROXY_PORT, so that no mx_remote multicast or broadcast reaches the uplink:
+The controller relays its mesh to its clients on its uplink, by unicast on
+PROXY_PORT, so that no mx_remote multicast or broadcast reaches the uplink. A
+dedicated controller and a OneIP mesh controller run the same proxy.
 
-- The client joins with the driver key K, which the controller's web interface
-  shows: JOIN, CHALLENGE, PROOF, RESULT.
-  - Both sides prove K.
+- The client holds an X25519 key pair, ProxyKeyPair, which the application
+  makes once and keeps.
+- It pairs once: PAIR_REQUEST, which the user approves on the controller's
+  Drivers tab after comparing both fingerprints, and PAIR_STATUS.
+  - The pairing key Kp is HKDF-SHA256 of both keys' X25519 agreement.
+  - The controller proves Kp in its approval, and the client takes one only
+    for the controller public key it pinned.
+- It joins with Kp: JOIN, CHALLENGE, PROOF, RESULT.
+  - Both sides prove Kp.
   - A client takes RESULT 0 only with a valid controller proof, so a host
     posing as the controller gets nothing from it.
 - After the join, every frame between the two goes in DATA, sealed with
-  AES-256-GCM under a key per direction.
-  - The keys are HKDF-SHA256 of K, salted with both nonces.
+  ChaCha20-Poly1305 (RFC 8439) under a key per direction.
+  - The keys are HKDF-SHA256 of Kp, salted with both nonces.
   - Each direction counts its frames from 1, and a receiver takes each counter
     once, within a 64-frame window.
 - The controller relays every mesh frame to the client unchanged. It relays the
   client's frames onto the mesh as far as its allow-list permits.
 
-ProxyLink keeps the session and touches no socket, so it runs on any clock and
-any transport. ProxyConnection puts it on the network:
+ProxyLink keeps the pairing and session and touches no socket, so it runs on
+any clock and any transport. ProxyConnection puts it on the network:
 - the session, on PROXY_PORT, from a socket every connection in the process
   shares;
 - a receive-only listen on the mesh endpoints, which hears the controller's
-  uplink hello when its address changes.
+  uplink hello when its address changes, and its ANNOUNCE.
 
-Layout and rules per the controller's docs/driver-proxy.md
-(v2ip-routeros-manager), whose section 8 vectors tests/proxy.py checks.
+Layout and rules per driver-proxy.md, version 2.
 '''
 
 from __future__ import annotations
@@ -43,15 +49,18 @@ import struct
 from dataclasses import dataclass, field
 from typing import Callable
 from ..const import MX_BCAST_UDP_PORT, MX_MCAST_UDP_IP, MX_MCAST_UDP_PORT
-from ..proto.Constants import PROXY_OPCODE, PROXY_PORT, PROXY_VERSION, Endpoints, ProxyStatus, ProxySubOp
-from ..proto.FrameProxy import (COUNTER_SIZE, HEADER_SIZE, NONCE_SIZE, PROOF_SIZE, TAG_SIZE, join_payload,
-                                leave_payload, proof_payload, proxy_frame)
+from ..proto.Constants import (PROXY_OPCODE, PROXY_PORT, PROXY_VERSION, Endpoints, ProxyPairStatus, ProxyStatus,
+                               ProxySubOp)
+from ..proto.FrameProxy import (COUNTER_SIZE, HEADER_SIZE, NONCE_SIZE, PAIR_FIELD_LIMITS, PROOF_SIZE,
+                                PUBLIC_KEY_SIZE, TAG_SIZE, join_payload, leave_payload, pair_request_payload,
+                                pair_text_error, proof_payload, proxy_frame)
 from ..Uid import MxrDeviceUid
 
 try:
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 except ImportError:     # the optional extra mx_remote[proxy]
-    AESGCM = None
+    ChaCha20Poly1305 = None     # type: ignore[assignment,misc]
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -63,23 +72,110 @@ BACKOFF_MIN = 10.0
 BACKOFF_MAX = 60.0
 '''A join that failed is tried again after 10 s, doubling up to 60 s, per
 address; a join that succeeds resets it.'''
+FULL_RETRY = 60.0
+'''A join the controller answered FULL is tried again after at least this many
+seconds, or after the backoff where that is longer.'''
+PAIR_ANSWER_TIMEOUT = 10.0
+'''Pairing that heard no answer this long after it started reports
+NO_ANSWER, once.'''
+PAIR_INTERVAL = 5.0
+PAIR_PERIOD = 600.0
+PAIR_SLOW_INTERVAL = 60.0
+'''A client pairing asks every 5 s, and every 60 s while the controller
+answers REJECTED, PROXY_OFF or FULL. It stops at UNKNOWN_VERSION, and when 10
+minutes went without an approval.'''
 RELAY_PAYLOAD_MAX = 1420
 '''The largest mx_remote payload the controller relays to its mesh; it drops a
 frame carrying more.'''
 _MXR_HEADER_LEN = 24
 REPLAY_WINDOW = 64
+_SLOW_ANSWERS = (ProxyPairStatus.REJECTED, ProxyPairStatus.PROXY_OFF, ProxyPairStatus.FULL)
 
 def proxy_available() -> bool:
-    '''Whether the optional extra mx_remote[proxy], which seals DATA, is
-    installed.'''
-    return (AESGCM is not None)
+    '''Whether the optional extra mx_remote[proxy], which pairs and seals,
+    is installed.'''
+    return (ChaCha20Poly1305 is not None)
+
+def proxy_fingerprint(public_key:bytes) -> str:
+    '''The fingerprint of a public key as the controller's Drivers tab shows
+    it: the first 8 bytes of its SHA-256, as 16 lowercase hex digits in four
+    groups of four, separated by spaces.'''
+    digits = hashlib.sha256(bytes(public_key)).digest()[:8].hex()
+    return ' '.join(digits[i:i + 4] for i in range(0, 16, 4))
+
+def _key_bytes(value:bytes|str, what:str) -> bytes:
+    '''32 bytes, given as such or as 64 hex characters.'''
+    try:
+        raw = bytes.fromhex(value.strip()) if isinstance(value, str) else bytes(value)
+    except ValueError:
+        raw = b''
+    if (len(raw) != KEY_SIZE):
+        raise ValueError(f'{what} is {KEY_SIZE} bytes, or {2 * KEY_SIZE} hex characters')
+    return raw
+
+class ProxyKeyPair:
+    '''A driver's X25519 key pair. The application makes one with generate()
+    once, stores private (or private.hex()), and builds it again from that on
+    every start: the controller pairs this key pair with the client's uid, so
+    a new one has to be approved again. Keep it whatever a controller answers;
+    no unauthenticated answer is a reason to drop it.'''
+
+    def __init__(self, private:bytes|str) -> None:
+        assert proxy_available(), 'mx_remote[proxy] is not installed'
+        self._private = _key_bytes(private, 'a driver private key')
+        self.public:bytes = X25519PrivateKey.from_private_bytes(self._private).public_key().public_bytes_raw()
+        '''Pd, the public key the controller's Drivers tab lists.'''
+
+    @classmethod
+    def generate(cls) -> 'ProxyKeyPair':
+        return cls(X25519PrivateKey.generate().private_bytes_raw())
+
+    @property
+    def private(self) -> bytes:
+        '''The private key, to store and build this pair again from.'''
+        return self._private
+
+    @property
+    def fingerprint(self) -> str:
+        return proxy_fingerprint(self.public)
+
+    def agree(self, peer_public:bytes) -> bytes:
+        '''X25519 with peer_public. Raises ValueError for a peer key whose
+        agreement is all zeros, which a controller's never is.'''
+        try:
+            shared = X25519PrivateKey.from_private_bytes(self._private).exchange(
+                X25519PublicKey.from_public_bytes(bytes(peer_public)))
+        except Exception:
+            shared = bytes(KEY_SIZE)
+        if not any(shared):
+            raise ValueError('the controller public key is a low-order point')
+        return shared
+
+    def __repr__(self) -> str:
+        return f'ProxyKeyPair(fingerprint={self.fingerprint!r})'
+
+    def __eq__(self, other:object) -> bool:
+        return isinstance(other, ProxyKeyPair) and hmac.compare_digest(self._private, other._private)
+
+    def __hash__(self) -> int:
+        return hash(self.public)
+
+def pair_key(key_pair:ProxyKeyPair, controller_public:bytes, ud:bytes, uc:bytes) -> bytes:
+    '''Kp = HKDF-SHA256(X25519(sd, Pc), salt Pd ‖ Pc, info "mxr-proxy-pair" ‖
+    Ud ‖ Uc).'''
+    return _hkdf(key_pair.agree(controller_public), key_pair.public + controller_public,
+                 b'mxr-proxy-pair' + ud + uc)
+
+def paired_proof(key:bytes, ud:bytes, uc:bytes) -> bytes:
+    '''PAIR_STATUS 0's HMAC: HMAC-SHA256(Kp, "paired" ‖ Ud ‖ Uc).'''
+    return hmac.new(key, b'paired' + ud + uc, hashlib.sha256).digest()
 
 def driver_proof(key:bytes, nd:bytes, nc:bytes, ud:bytes, uc:bytes) -> bytes:
-    '''PROOF's HMAC: HMAC-SHA256(K, "drv" ‖ Nd ‖ Nc ‖ Ud ‖ Uc).'''
+    '''PROOF's HMAC: HMAC-SHA256(Kp, "drv" ‖ Nd ‖ Nc ‖ Ud ‖ Uc).'''
     return hmac.new(key, b'drv' + nd + nc + ud + uc, hashlib.sha256).digest()
 
 def controller_proof(key:bytes, nd:bytes, nc:bytes, ud:bytes, uc:bytes, lease:int) -> bytes:
-    '''RESULT 0's HMAC: HMAC-SHA256(K, "ctl" ‖ Nd ‖ Nc ‖ Ud ‖ Uc ‖ lease),
+    '''RESULT 0's HMAC: HMAC-SHA256(Kp, "ctl" ‖ Nd ‖ Nc ‖ Ud ‖ Uc ‖ lease),
     the lease a big-endian u16.'''
     return hmac.new(key, b'ctl' + nd + nc + ud + uc + lease.to_bytes(2, 'big'), hashlib.sha256).digest()
 
@@ -101,22 +197,22 @@ def session_keys(key:bytes, nd:bytes, nc:bytes, ud:bytes, uc:bytes) -> tuple[byt
 def seal(key:bytes, uid:bytes, counter:int, inner:bytes) -> bytes:
     '''A whole DATA datagram from uid carrying inner, one complete mx_remote
     frame. The header, sub-op and counter are the additional data.'''
-    assert (AESGCM is not None), 'mx_remote[proxy] is not installed'
+    assert proxy_available(), 'mx_remote[proxy] is not installed'
     ctr = counter.to_bytes(COUNTER_SIZE, 'big')
     header = proxy_frame(uid, bytes(1 + COUNTER_SIZE + len(inner) + TAG_SIZE))[:HEADER_SIZE]
     prefix = header + bytes([ProxySubOp.DATA]) + ctr
-    return prefix + AESGCM(key).encrypt(bytes(4) + ctr, inner, prefix)
+    return prefix + ChaCha20Poly1305(key).encrypt(bytes(4) + ctr, inner, prefix)
 
 def unseal(key:bytes, datagram:bytes) -> tuple[int, bytes]|None:
     '''The counter and inner frame of a DATA datagram, None when it fails its
     check.'''
-    assert (AESGCM is not None), 'mx_remote[proxy] is not installed'
+    assert proxy_available(), 'mx_remote[proxy] is not installed'
     at = HEADER_SIZE + 1 + COUNTER_SIZE
     if (len(datagram) < (at + TAG_SIZE)):
         return None
     ctr = datagram[HEADER_SIZE + 1:at]
     try:
-        inner = AESGCM(key).decrypt(bytes(4) + ctr, datagram[at:], datagram[:at])
+        inner = ChaCha20Poly1305(key).decrypt(bytes(4) + ctr, datagram[at:], datagram[:at])
     except Exception:
         return None
     return int.from_bytes(ctr, 'big'), inner
@@ -142,42 +238,75 @@ class ReplayWindow:
         self._seen |= (1 << back)
         return True
 
+def _proxy_uid(raw:MxrDeviceUid|bytes|str) -> MxrDeviceUid:
+    if isinstance(raw, str) and ('.' not in raw):
+        # Exactly 32 hex digits, around which a line read from a file may
+        # leave whitespace. bytes.fromhex() refuses anything but hex and
+        # spaces; the length refuses the spaces, and a longer uid.
+        text = raw.strip()
+        if (len(text) != 32):
+            raise ValueError(f'a proxy uid is 32 hex digits or the dotted form, not {raw!r}')
+        raw = bytes.fromhex(text)
+    try:
+        uid = raw if isinstance(raw, MxrDeviceUid) else MxrDeviceUid(raw)
+    except Exception as e:
+        raise ValueError(f'invalid proxy uid {raw!r}: {e}') from None
+    if uid.empty:
+        raise ValueError("a controller's proxy uid is required")
+    return uid
+
 @dataclass(frozen=True)
 class ProxyConfig:
     '''How to reach a controller's driver proxy: Remote(proxy=ProxyConfig(...)).
 
     controller is its uplink address, as on_proxy_found reported it or as
-    configured; key the driver key its web interface shows, as 32 bytes or 64
-    hex characters; uplink_uid the uid it announces on the uplink, which this
-    client pins: only frames under it are taken, as an MxrDeviceUid, 16 bytes,
-    or 32 hex characters as the controller keeps it in /data/uplink-uid. port
-    is the proxy's UDP port at both ends, PROXY_PORT unless testing.'''
+    configured. uplink_uid is the uid it announces there, which this client
+    pins: only frames under it are taken. It is a dedicated controller's
+    uplink uid, or a OneIP mesh controller's own uid; an MxrDeviceUid, 16
+    bytes, or 32 hex characters as a dedicated controller keeps it in
+    /data/uplink-uid.
+
+    key_pair is this client's ProxyKeyPair, or its private key as 32 bytes or
+    64 hex characters. controller_key is the controller's public key Pc, as
+    32 bytes or 64 hex characters: before pairing, the one its ANNOUNCE
+    carried and the user compared on the Drivers tab; after it, the pinned
+    one. A controller answering with another is never taken.
+
+    name, application, version and host are what the Drivers tab lists for a
+    pairing request: name 1 to 32 UTF-8 bytes, application and host up to 32,
+    version up to 16, none with control characters. port is the proxy's UDP
+    port at both ends, PROXY_PORT unless testing.'''
     controller:str
-    key:bytes|str = field(repr=False)
     uplink_uid:MxrDeviceUid|bytes|str
+    key_pair:ProxyKeyPair|bytes|str = field(repr=False)
+    controller_key:bytes|str
+    name:str
+    application:str = ''
+    version:str = ''
+    host:str = ''
     port:int = PROXY_PORT
 
     def __post_init__(self) -> None:
-        key = bytes.fromhex(self.key) if isinstance(self.key, str) else bytes(self.key)
-        if (len(key) != KEY_SIZE):
-            raise ValueError(f'a driver key is {KEY_SIZE} bytes, or {2 * KEY_SIZE} hex characters')
-        raw = self.uplink_uid
-        if isinstance(raw, str) and ('.' not in raw):
-            # Exactly 32 hex digits, around which a line read from the file
-            # may leave whitespace. bytes.fromhex() refuses anything but hex
-            # and spaces; the length refuses the spaces, and a longer uid.
-            text = raw.strip()
-            if (len(text) != 32):
-                raise ValueError(f'an uplink uid is 32 hex digits or the dotted form, not {raw!r}')
-            raw = bytes.fromhex(text)
-        try:
-            uid = raw if isinstance(raw, MxrDeviceUid) else MxrDeviceUid(raw)
-        except Exception as e:
-            raise ValueError(f'invalid uplink uid {raw!r}: {e}') from None
-        if uid.empty:
-            raise ValueError('a controller uplink uid is required')
-        object.__setattr__(self, 'key', key)
-        object.__setattr__(self, 'uplink_uid', uid)
+        if not proxy_available():
+            raise ImportError("a driver proxy client needs the mx_remote[proxy] extra (cryptography)")
+        pair = self.key_pair if isinstance(self.key_pair, ProxyKeyPair) else ProxyKeyPair(self.key_pair)
+        object.__setattr__(self, 'key_pair', pair)
+        object.__setattr__(self, 'controller_key', _key_bytes(self.controller_key, 'a controller public key'))
+        object.__setattr__(self, 'uplink_uid', _proxy_uid(self.uplink_uid))
+        for what, low, high in PAIR_FIELD_LIMITS:
+            if ((error := pair_text_error(what, getattr(self, what), low, high)) is not None):
+                raise ValueError(error)
+
+    @property
+    def fingerprint(self) -> str:
+        '''This client's fingerprint, for the user to find on the Drivers tab.'''
+        return self.key_pair.fingerprint    # type: ignore[union-attr]
+
+    @property
+    def controller_fingerprint(self) -> str:
+        '''The controller's fingerprint, for the user to compare with the one
+        its Drivers tab shows.'''
+        return proxy_fingerprint(self.controller_key)   # type: ignore[arg-type]
 
 @dataclass
 class _Session:
@@ -202,31 +331,60 @@ class _Join:
     holds, as after the controller's address changed. One a hello starts
     while a session holds is tried quietly.'''
 
+@dataclass
+class _Pairing:
+    since:float
+    due:float
+    '''When the next PAIR_REQUEST goes.'''
+    answer:ProxyPairStatus|None = None
+    '''The controller's last answer.'''
+    answered:bool = False
+    '''Whether any PAIR_STATUS came.'''
+    stopped:bool = False
+    '''No more requests go and no answer is taken: the controller speaks
+    another version, or 10 minutes went without an approval.'''
+
 class ProxyLink:
-    '''A client's session with a controller's driver proxy, without a socket.
+    '''A client's pairing and session with a controller's driver proxy,
+    without a socket.
 
     send(datagram, address) puts a datagram on the wire to address:PROXY_PORT
     and returns the bytes written. deliver(frame, address) hands on a mesh
     frame the controller relayed. report(status, lease) tells how the join
-    stands, and joined() follows every join.'''
+    stands, paired(status) how pairing does, and joined() follows every join.
+
+    It joins first. A controller holding no pairing for it answers
+    NOT_PAIRED, and it then pairs, then joins.'''
 
     def __init__(self, config:ProxyConfig, own_uid:bytes, send:Callable[[bytes, str], int],
                  deliver:Callable[[bytes, str], None], report:Callable[[ProxyStatus, int|None], None],
-                 joined:Callable[[], None]) -> None:
-        self._key:bytes = config.key            # type: ignore[assignment]
+                 joined:Callable[[], None], paired:Callable[[ProxyPairStatus], None]|None=None) -> None:
         self.uplink_uid:MxrDeviceUid = config.uplink_uid  # type: ignore[assignment]
         self._uc = self.uplink_uid.byte_value
         self._ud = bytes(own_uid)
         if (self._ud == self._uc):
-            raise ValueError("this client's uid is the controller's uplink uid")
+            raise ValueError("this client's uid is the controller's proxy uid")
+        key_pair:ProxyKeyPair = config.key_pair   # type: ignore[assignment]
+        self.controller_key:bytes = config.controller_key   # type: ignore[assignment]
+        '''Pc, the pinned controller public key.'''
+        self._key = pair_key(key_pair, self.controller_key, self._ud, self._uc)
+        self._request = proxy_frame(self._ud, pair_request_payload(key_pair.public, config.name, config.application,
+                                                                    config.version, config.host))
         self._send = send
         self._deliver = deliver
         self._report = report
+        self._paired = paired or (lambda status: None)
         self._joined = joined
         self.address = config.controller
         '''The controller's uplink address, which every frame goes to.'''
         self.status:ProxyStatus|None = None
-        '''The last status reported, None before the first.'''
+        '''The last join status reported, None before the first.'''
+        self.pair_status:ProxyPairStatus|None = None
+        '''The last pairing status reported, None before the first.'''
+        self.fingerprint = key_pair.fingerprint
+        '''This client's fingerprint.'''
+        self.controller_fingerprint = proxy_fingerprint(self.controller_key)
+        '''The pinned controller key's fingerprint.'''
         self.mesh_uid:MxrDeviceUid|None = None
         '''The controller's uid on its mesh, from INFO, None until it came.'''
         self.name:str|None = None
@@ -234,11 +392,29 @@ class ProxyLink:
         self.version:str|None = None
         self._session:_Session|None = None
         self._join:_Join|None = None
+        self._pairing:_Pairing|None = None
         self._retry:dict[str, tuple[float, float]] = {}
+        self._warned:ProxyStatus|None = None
 
     @property
     def joined(self) -> bool:
         return (self._session is not None)
+
+    @property
+    def pairing(self) -> bool:
+        '''Whether it asks the controller to pair, as it does after a
+        NOT_PAIRED until approved, refused for its version, or 10 minutes
+        on.'''
+        return (self._pairing is not None) and not self._pairing.stopped
+
+    def pair(self, now:float) -> bool:
+        '''Ask the controller to pair again, for another 10 minutes, after
+        pairing stopped. Refused, returning False, while joined or still
+        asking.'''
+        if (self._session is not None) or self.pairing:
+            return False
+        self._start_pairing(now)
+        return True
 
     @property
     def lease(self) -> int|None:
@@ -262,11 +438,67 @@ class ProxyLink:
         return len(inner) if (self._send(datagram, s.address) == len(datagram)) else 0
 
     def leave(self) -> None:
-        '''End the session, telling the controller.'''
+        '''End the session, telling the controller, and stop pairing.'''
         if (self._session is not None):
             self.transmit(proxy_frame(self._ud, leave_payload()))
             self._session = None
         self._join = None
+        self._pairing = None
+
+    # ---- pairing
+
+    def _start_pairing(self, now:float) -> None:
+        self._join = None
+        self._session = None
+        self._pairing = _Pairing(since=now, due=now)
+        self._ask(now)
+
+    def _ask(self, now:float) -> None:
+        '''Send PAIR_REQUEST when due, and set when the next is.'''
+        p = self._pairing
+        if (p is None) or (now < p.due):
+            return
+        self._send(self._request, self.address)
+        p.due = now + (PAIR_SLOW_INTERVAL if (p.answer in _SLOW_ANSWERS) else PAIR_INTERVAL)
+
+    def _set_pair_status(self, status:ProxyPairStatus) -> None:
+        self.pair_status = status
+        self._paired(status)
+
+    def _on_pair_status(self, p:bytes, address:str, now:float) -> None:
+        pairing = self._pairing
+        if (pairing is None) or pairing.stopped or (address != self.address) or (len(p) < 2):
+            return
+        pairing.answered = True
+        status = p[1]
+        if (status == ProxyPairStatus.APPROVED):
+            if (len(p) != (2 + PUBLIC_KEY_SIZE + PROOF_SIZE)):
+                return
+            if not hmac.compare_digest(p[2:2 + PUBLIC_KEY_SIZE], self.controller_key):
+                self._warn(ProxyStatus.KEY_MISMATCH)
+                return
+            if not hmac.compare_digest(p[2 + PUBLIC_KEY_SIZE:2 + PUBLIC_KEY_SIZE + PROOF_SIZE],
+                                       paired_proof(self._key, self._ud, self._uc)):
+                # Unproven: nothing a host posing as the controller sends
+                # moves this client.
+                return
+            self._pairing = None
+            self._set_pair_status(ProxyPairStatus.APPROVED)
+            self._begin(address, now, reports=True)
+            return
+        if (status not in ProxyPairStatus._value2member_map_):
+            return
+        code = ProxyPairStatus(status)
+        if (code == ProxyPairStatus.UNKNOWN_VERSION):
+            # Asking again changes nothing.
+            pairing.stopped = True
+        elif (code in _SLOW_ANSWERS):
+            pairing.due = max(pairing.due, now + PAIR_SLOW_INTERVAL)
+        else:
+            pairing.due = min(pairing.due, now + PAIR_INTERVAL)
+        if (code != pairing.answer):
+            pairing.answer = code
+            self._set_pair_status(code)
 
     # ---- joining
 
@@ -285,6 +517,9 @@ class ProxyLink:
     def _fail(self, join:_Join, status:ProxyStatus, now:float) -> None:
         self._join = None
         self._backoff(join.address, now)
+        if (status == ProxyStatus.FULL):
+            at, delay = self._retry[join.address]
+            self._retry[join.address] = (max(at, now + FULL_RETRY), delay)
         if join.reports:
             self._set_status(status, None)
 
@@ -292,8 +527,27 @@ class ProxyLink:
         self.status = status
         self._report(status, lease)
 
+    def _warn(self, status:ProxyStatus) -> None:
+        '''Report what an unauthenticated frame says of the controller, once
+        until an ANNOUNCE with the pinned key comes; it changes nothing else.'''
+        if (self._warned != status):
+            self._warned = status
+            self._report(status, None)
+
     def tick(self, now:float) -> None:
-        '''Time out a join, expire the lease, and start a join that is due.'''
+        '''Ask to pair when due, or time out a join, expire the lease, and
+        start a join that is due.'''
+        p = self._pairing
+        if (p is not None):
+            if not p.stopped and ((now - p.since) >= PAIR_PERIOD):
+                p.stopped = True
+                self._set_pair_status(ProxyPairStatus.EXPIRED)
+            elif not p.stopped and not p.answered and ((now - p.since) >= PAIR_ANSWER_TIMEOUT):
+                p.answered = True       # so that it is reported once
+                self._set_pair_status(ProxyPairStatus.NO_ANSWER)
+            if not p.stopped:
+                self._ask(now)
+            return
         if (self._join is not None) and ((now - self._join.since) >= JOIN_TIMEOUT):
             self._fail(self._join, ProxyStatus.NO_ANSWER, now)
         s = self._session
@@ -315,7 +569,7 @@ class ProxyLink:
 
     def on_datagram(self, data:bytes, address:str, now:float) -> None:
         '''A datagram to PROXY_PORT from address: the controller's PROXY
-        frames, under its uplink uid. Anything else is dropped.'''
+        frames, under its proxy uid. Anything else is dropped.'''
         parsed = self._header(data)
         if (parsed is None) or (parsed[0] != self.uplink_uid) or (parsed[1] != PROXY_OPCODE) or (len(parsed[2]) < 1):
             return
@@ -327,6 +581,8 @@ class ProxyLink:
             self._on_result(p, address, now)
         elif (op == ProxySubOp.DATA):
             self._on_data(data, address, now)
+        elif (op == ProxySubOp.PAIR_STATUS):
+            self._on_pair_status(p, address, now)
 
     def _on_challenge(self, p:bytes, address:str) -> None:
         j = self._join
@@ -363,10 +619,19 @@ class ProxyLink:
             self._joined()
             return
         code = ProxyStatus(status) if (status in ProxyStatus._value2member_map_) else ProxyStatus.NOT_JOINED
+        s = self._session
+        if (code == ProxyStatus.NOT_PAIRED) and (((j is not None) and (j.address == address) and j.reports)
+                                                 or ((s is not None) and (s.address == address))):
+            # No pairing for this client, or a revoked one: pair again with
+            # the same key pair. A controller still holding the pairing
+            # approves at once, so a forged one costs a round trip.
+            self.address = address
+            self._set_status(code, None)
+            self._start_pairing(now)
+            return
         if (j is not None) and (j.address == address):
             self._fail(j, code, now)
             return
-        s = self._session
         if (s is not None) and (s.address == address):
             # The controller holds no session for this client, as after its
             # restart, or will not keep it. Unproven, so at worst a forged one
@@ -406,20 +671,44 @@ class ProxyLink:
             self._end(ProxyStatus.LEFT, now)
 
     def on_passive(self, data:bytes, address:str, now:float) -> None:
-        '''A datagram heard on a mesh endpoint. Only the controller's uplink
-        hello is taken: it names the controller, and one from another address
-        starts a join there, which replaces the session only once the
-        controller proved the key at that address.'''
+        '''A datagram heard on a mesh endpoint, under the pinned uid: the
+        controller's uplink hello and its ANNOUNCE.
+
+        The hello names the controller. One from another address starts a
+        join there, which replaces the session only once the controller
+        proved the pairing key at that address; while pairing, the requests
+        follow it. An ANNOUNCE of another version, or carrying another public
+        key, is reported, and changes nothing.'''
         parsed = self._header(data)
-        if (parsed is None) or (parsed[0] != self.uplink_uid) or (parsed[1] != 0x00):
+        if (parsed is None) or (parsed[0] != self.uplink_uid):
             return
         p = parsed[2]
+        if (parsed[1] == PROXY_OPCODE):
+            if (len(p) >= 2) and (p[0] == ProxySubOp.ANNOUNCE) and (address == self.address):
+                self._on_announce(p)
+            return
+        if (parsed[1] != 0x00):
+            return
         if (len(p) >= 50):
             def text(at:int) -> str:
                 return p[at:at + 16].split(b'\0', 1)[0].decode('ascii', 'replace')
             self.name, self.serial, self.version = text(2), text(18), text(34)
-        if (address != self.address) and (self._join is None) and self._may_join(address, now):
+        if (address == self.address):
+            return
+        if (self._pairing is not None):
+            self.address = address
+        elif (self._join is None) and self._may_join(address, now):
             self._begin(address, now, reports=not self.joined)
+
+    def _on_announce(self, p:bytes) -> None:
+        if (p[1] != PROXY_VERSION):
+            self._warn(ProxyStatus.CONTROLLER_TOO_OLD)
+        elif (len(p) < (2 + PUBLIC_KEY_SIZE)):
+            return
+        elif not hmac.compare_digest(p[2:2 + PUBLIC_KEY_SIZE], self.controller_key):
+            self._warn(ProxyStatus.KEY_MISMATCH)
+        else:
+            self._warned = None
 
 class _ProxySocket(asyncio.DatagramProtocol):
     '''The socket on PROXY_PORT that every ProxyConnection in this process
@@ -527,7 +816,7 @@ class ProxyConnection:
 
     async def start_srv(self) -> None:
         '''Open the proxy socket and the listen on the mesh endpoints, then
-        start joining.'''
+        start joining, which pairs first where the controller asks.'''
         from .ConnectionAsync import arrival_for
         try:
             self._socket = await _ProxySocket.acquire(self, (self._local_ip or '0.0.0.0', self._port))
@@ -542,7 +831,8 @@ class ProxyConnection:
         uid = self._callbacks.uid_raw
         assert (uid is not None)
         self.link = ProxyLink(self._config, bytes(uid), self._send, self._deliver,
-                              self._callbacks.on_proxy_status, self._callbacks.on_proxy_joined)
+                              self._callbacks.on_proxy_status, self._callbacks.on_proxy_joined,
+                              self._callbacks.on_proxy_pair_status)
         self._closed = False
         self.link.tick(self._clock())
         self._callbacks.on_connection_made()
@@ -569,6 +859,12 @@ class ProxyConnection:
         if (self.link is not None) and not self._closed:
             self.link.tick(self._clock())
 
+    def pair(self) -> bool:
+        '''ProxyLink.pair() on this connection's clock; False while closed.'''
+        if (self.link is None) or self._closed:
+            return False
+        return self.link.pair(self._clock())
+
     def transmit(self, data:bytes, endpoints:Endpoints=Endpoints.MULTICAST) -> int:
         '''Seal a frame to the controller, returning len(data) when it went,
         0 while not joined, which a closed connection is not.'''
@@ -594,3 +890,4 @@ class ProxyCallbacks:
     def on_datagram_received(self, data:bytes, addr:tuple[str, int], path:Endpoints|None=None) -> None: ...
     def on_proxy_status(self, status:ProxyStatus, lease:int|None) -> None: ...
     def on_proxy_joined(self) -> None: ...
+    def on_proxy_pair_status(self, status:ProxyPairStatus) -> None: ...

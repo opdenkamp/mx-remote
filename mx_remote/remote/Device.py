@@ -202,9 +202,11 @@ class Device(DeviceBase):
 		self._heard_multicast:float|None = None
 		self._heard_broadcast:float|None = None
 		# When it last sent PROXY ANNOUNCE, as time.time(), None while it is no
-		# driver proxy; and whether it has announced since it registered, last
-		# announced a reboot or last went offline, which leaves it configured.
+		# driver proxy; the public key that ANNOUNCE carried; and whether it has
+		# announced since it registered, last announced a reboot or last went
+		# offline, which leaves it configured.
 		self._proxy_announced:float|None = None
+		self._proxy_public:bytes|None = None
 		self._proxy_seen = False
 		self._online = True
 		self._have_config = False
@@ -999,11 +1001,17 @@ class Device(DeviceBase):
 	def proxy_controller(self) -> bool:
 		return (self._proxy_announced is not None)
 
-	def note_proxy_announce(self, at:float) -> bool:
-		'''Note a PROXY ANNOUNCE sent at 'at', returning whether the device
-		became a driver proxy by it.'''
+	@property
+	@override
+	def proxy_public_key(self) -> bytes|None:
+		return self._proxy_public if self.proxy_controller else None
+
+	def note_proxy_announce(self, at:float, public_key:bytes|None) -> bool:
+		'''Note a PROXY ANNOUNCE sent at 'at' carrying public_key, returning
+		whether the device became a driver proxy by it.'''
 		became = (self._proxy_announced is None)
 		self._proxy_announced = at
+		self._proxy_public = public_key
 		self._proxy_seen = True
 		return became
 

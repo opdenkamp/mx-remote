@@ -60,7 +60,8 @@ Available callback methods:
 | `on_status_cec_detected_changed` | CEC device detected/lost |
 | `on_proxy_found` | a OneIP controller's driver proxy was found, by its hello and `PROXY ANNOUNCE` |
 | `on_proxy_controller_changed` | a device became a driver proxy, or stopped announcing as one |
-| `on_proxy_join_status` | with `Remote(proxy=...)`: a join was answered, or the session ended |
+| `on_proxy_pair_status` | with `Remote(proxy=...)`: pairing with the controller changed, with both fingerprints |
+| `on_proxy_join_status` | with `Remote(proxy=...)`: a join was answered, the session ended, or the controller's ANNOUNCE cannot be taken |
 | `on_auth` | with `Remote(auth=...)`: frame authentication reported an event (`mx_remote.auth.engine`) |
 | `on_status_arc_changed` | audio return channel status changed |
 | `on_key_pressed` | remote control key press received |

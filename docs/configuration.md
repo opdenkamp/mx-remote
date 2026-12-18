@@ -78,11 +78,12 @@ discards everything the other sends, so give concurrent clients separate paths.
 
 ### Behind a OneIP controller
 
-A OneIP controller can relay the mesh behind it to one client on its uplink,
-its driver proxy, so that no mx_remote multicast or broadcast reaches that
-network. The client joins with the driver key the controller's web interface
-shows, and every frame between the two then goes sealed (AES-256-GCM), by
-unicast on UDP 8813. That needs the `proxy` extra:
+A OneIP controller can relay the mesh behind it to clients on its uplink, its
+driver proxy, so that no mx_remote multicast or broadcast reaches that network.
+A dedicated controller and a OneIP mesh controller run the same proxy (version
+2). A client pairs with it once, which the user approves on the controller's
+Drivers tab, then joins; every frame between the two then goes sealed
+(ChaCha20-Poly1305), by unicast on UDP 8813. That needs the `proxy` extra:
 
 ```sh
 pip install 'mx_remote[proxy]'
@@ -90,40 +91,76 @@ pip install 'mx_remote[proxy]'
 
 On the uplink, a client on the local network finds the controller: a hello and
 a `PROXY ANNOUNCE` under one uid make `dev.proxy_controller` true and call
-`on_proxy_found`. That device counts as configured with no bays, so skip it
-where units are offered. The mark lapses 30 s after the last ANNOUNCE, and
+`on_proxy_found`, with the controller's public key. A key of `None` means the
+controller runs a proxy version this library cannot pair with: it is too old.
+That device counts as configured with no bays, so skip it where units are
+offered. The mark lapses 30 s after the last ANNOUNCE, and
 `on_proxy_controller_changed` reports both edges. Anyone can send an ANNOUNCE,
-so the mark is for discovery only; trust starts at a join.
+so the mark is for discovery only; trust starts at pairing.
 
 ```python
 class Found(mx_remote.MxrCallbacks):
-    def on_proxy_found(self, uid, address, name, serial, version):
-        print(f"driver proxy {name} {serial} at {address}, uid {uid}")
+    def on_proxy_found(self, uid, address, name, serial, version, public_key):
+        if public_key is None:
+            print(f"{name} at {address} is too old to pair with")
+        else:
+            print(f"driver proxy {name} at {address}, uid {uid}, key {mx_remote.proxy_fingerprint(public_key)}")
+```
 
-config = mx_remote.ProxyConfig(controller="192.168.1.20", key="<64 hex characters>", uplink_uid=uid)
+The application makes the client's key pair once and keeps it, with the
+controller's public key once the user accepted it:
+
+```python
+keys = mx_remote.ProxyKeyPair.generate()       # once; store keys.private.hex()
+keys = mx_remote.ProxyKeyPair(stored_private)  # on every later start
+
+config = mx_remote.ProxyConfig(controller="192.168.1.20", uplink_uid=uid, key_pair=keys,
+                               controller_key=public_key, name="Home Assistant",
+                               application="mx_remote", version=mx_remote.VERSION, host="ha")
 mx = mx_remote.Remote(proxy=config, callbacks=MyCallbacks())
 await mx.start_async()
 ```
 
 ```python
 class MyCallbacks(mx_remote.MxrCallbacks):
+    def on_proxy_pair_status(self, status, fingerprint, controller_fingerprint):
+        if status == mx_remote.ProxyPairStatus.WAITING:
+            ...   # show both fingerprints: the user approves on the Drivers tab
+                  # only if both match what it shows there
     def on_proxy_join_status(self, status, lease):
-        if status == mx_remote.ProxyStatus.BAD_PROOF:
-            ...   # the key is wrong or was renewed: ask for the new one
+        if status == mx_remote.ProxyStatus.KEY_MISMATCH:
+            ...   # the controller was reset or replaced, or a host poses as it
 ```
 
-- The client joins, and joins again by itself: after a refusal (10, 20, 40,
-  then 60 s later), when the controller restarted, and when no valid frame
-  came from it for the length of the lease. `on_proxy_join_status` reports each
-  answer and each end, `mx.proxy` holds the session.
-- The controller proves the key back. A join is taken only with that proof, so
-  a host posing as the controller gets nothing.
+- The client joins first. A controller holding no pairing for it answers
+  `NOT_PAIRED`, and it then asks to pair every 5 s, and every 60 s while the
+  controller answers `REJECTED`, `PROXY_OFF` or `FULL`. It stops at
+  `UNKNOWN_VERSION`, and after 10 minutes without approval (`EXPIRED`);
+  `mx.proxy_pair()` asks again for another 10 minutes, as when the user retries.
+  `on_proxy_pair_status` reports each change, and `NO_ANSWER` once when 10 s
+  went without any answer. Once `APPROVED`, it joins.
+- The fingerprints are the only defence against a host posing as the
+  controller: the user must compare both, this client's and the controller's,
+  with the Drivers tab before approving. They are 16 hex digits in four groups.
+- The controller proves the pairing key in its approval and in every join, and
+  an approval is taken only for the pinned `controller_key`. Another key under
+  the pinned uid, in an ANNOUNCE or an approval, is reported as
+  `KEY_MISMATCH` and never taken; an ANNOUNCE of another version as
+  `CONTROLLER_TOO_OLD`.
+- The pairing belongs to the key pair and the client's uid (`~/.mxr-uid` or
+  `uid_path`): a new either has to be approved again. Keep the key pair
+  whatever the controller answers. A revoked pairing shows as `NOT_PAIRED`,
+  after which the client asks again with the same key pair.
+- The client joins again by itself: after a refusal (10, 20, 40, then 60 s
+  later), at least 60 s after `FULL`, when the controller restarted, and when no valid
+  frame came from it for the length of the lease. `on_proxy_join_status`
+  reports each answer and each end, `mx.proxy` holds the session.
 - The mesh endpoints are opened to listen only, for the controller's own
-  uplink hello under the pinned `uplink_uid`. One from a new address, as after
-  a new DHCP lease, starts a join there; the session moves only once the
-  controller proved the key at that address. While no session holds, that
-  join's answers are reported too: a factory reset puts the controller on
-  DHCP with a new driver key, which then shows as `BAD_PROOF`.
+  uplink hello and ANNOUNCE under the pinned `uplink_uid`. A hello from a new
+  address, as after a new DHCP lease, starts a join there; the session moves
+  only once the controller proved the pairing key at that address. While no
+  session holds, that join's answers are reported too, and while pairing, the
+  requests follow the hello.
 - One process can join several controllers, a `Remote(proxy=...)` each. They
   share one socket on UDP 8813, as every controller answers there, so they
   must all use the same `local_ip`.

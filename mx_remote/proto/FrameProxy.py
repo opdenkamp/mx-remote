@@ -6,24 +6,28 @@
 ######################################################
 '''PROXY (0x59): a OneIP controller's driver proxy.
 
-A controller relays its mesh to one client on its uplink, by unicast on
+A controller relays its mesh to the clients on its uplink, by unicast on
 PROXY_PORT, so that no mx_remote multicast or broadcast reaches the uplink. On
-the uplink it sends a reduced hello under an uplink uid of its own and, while
-the proxy is on, ANNOUNCE under that uid every 10 s. A client joins with a
-driver key, after which every frame between the two goes sealed in DATA.
+the uplink it sends a reduced hello under its proxy uid and, while the proxy
+is on, ANNOUNCE under that uid every 10 s. A client pairs once, which the user
+approves on the controller, then joins with the pairing key, after which every
+frame between the two goes sealed in DATA.
 
-The layout is the controller's (docs/driver-proxy.md in v2ip-routeros-manager),
-not the firmware's: units drop the opcode unread. After the sub-op byte, every
-integer is big endian, unlike the rest of mx_remote.
+The layout is driver-proxy.md's, version 2, which a dedicated controller and a
+OneIP mesh controller both run: units drop the opcode unread. After the sub-op
+byte, every integer is big endian, unlike the rest of mx_remote.
 
-    ANNOUNCE   0, version
-    JOIN       1, version, Nd[16]
-    CHALLENGE  2, Nd[16], Nc[16]
-    PROOF      3, Nd[16], Nc[16], proof[32]
-    RESULT     4, status, lease u16; status 0 adds Nd[16], Nc[16], proof[32]
-    LEAVE      5                              (inside DATA only)
-    DATA       6, counter u64, ciphertext, tag[16]
-    INFO       7, version, mesh uid[16]       (inside DATA only)
+    ANNOUNCE      0, version, Pc[32]
+    JOIN          1, version, Nd[16]
+    CHALLENGE     2, Nd[16], Nc[16]
+    PROOF         3, Nd[16], Nc[16], proof[32]
+    RESULT        4, status, lease u16; status 0 adds Nd[16], Nc[16], proof[32]
+    LEAVE         5                              (inside DATA only)
+    DATA          6, counter u64, ciphertext, tag[16]
+    INFO          7, version, mesh uid[16]       (inside DATA only)
+    PAIR_REQUEST  8, version, Pd[32], then name, application, version and
+                  host, each a u8 byte count and UTF-8
+    PAIR_STATUS   9, status; status 0 adds Pc[32], proof[32]
 '''
 
 from __future__ import annotations
@@ -38,6 +42,10 @@ PROOF_SIZE = 32
 TAG_SIZE = 16
 COUNTER_SIZE = 8
 HEADER_SIZE = 24
+PUBLIC_KEY_SIZE = 32
+PAIR_FIELD_LIMITS = (('name', 1, 32), ('application', 0, 32), ('version', 0, 16), ('host', 0, 32))
+'''Each PAIR_REQUEST text field, with its smallest and largest size in UTF-8
+bytes.'''
 
 def proxy_frame(uid:bytes, payload:bytes) -> bytes:
 	'''A whole PROXY datagram from uid carrying payload, its sub-op first.'''
@@ -56,8 +64,33 @@ def leave_payload() -> bytes:
 def info_payload(mesh_uid:bytes) -> bytes:
 	return bytes([ProxySubOp.INFO, PROXY_VERSION]) + mesh_uid
 
-def announce_payload() -> bytes:
-	return bytes([ProxySubOp.ANNOUNCE, PROXY_VERSION])
+def announce_payload(controller_public:bytes) -> bytes:
+	return bytes([ProxySubOp.ANNOUNCE, PROXY_VERSION]) + controller_public
+
+def pair_text_error(what:str, text:str, low:int, high:int) -> str|None:
+	'''Why text cannot be the PAIR_REQUEST field what, None when it can: a
+	controller refuses a size outside low to high UTF-8 bytes, and any control
+	character.'''
+	size = len(text.encode('utf-8'))
+	if not (low <= size <= high):
+		return f'a driver {what} is {low} to {high} UTF-8 bytes, not {size}'
+	if any((ord(c) < 0x20) or (0x7F <= ord(c) < 0xA0) for c in text):
+		return f'a driver {what} holds no control characters'
+	return None
+
+def pair_request_payload(driver_public:bytes, name:str, application:str, version:str, host:str) -> bytes:
+	'''PAIR_REQUEST: the driver's public key and the four fields its Drivers
+	tab entry shows. Raises ValueError for a field a controller refuses.'''
+	out = bytes([ProxySubOp.PAIR_REQUEST, PROXY_VERSION]) + driver_public
+	for (what, low, high), text in zip(PAIR_FIELD_LIMITS, (name, application, version, host)):
+		if ((error := pair_text_error(what, text, low, high)) is not None):
+			raise ValueError(error)
+		raw = text.encode('utf-8')
+		out += bytes([len(raw)]) + raw
+	return out
+
+def pair_status_payload(status:int, controller_public:bytes=b'', proof:bytes=b'') -> bytes:
+	return bytes([ProxySubOp.PAIR_STATUS, status]) + controller_public + proof
 
 class FrameProxy(FrameBase):
 	'''A PROXY frame. Only ANNOUNCE is processed as a mesh frame; a client
@@ -69,8 +102,8 @@ class FrameProxy(FrameBase):
 
 	@cached_property
 	def version(self) -> int|None:
-		'''The version byte of ANNOUNCE, JOIN and INFO.'''
-		if self.sub_op not in (ProxySubOp.ANNOUNCE, ProxySubOp.JOIN, ProxySubOp.INFO):
+		'''The version byte of ANNOUNCE, JOIN, INFO and PAIR_REQUEST.'''
+		if self.sub_op not in (ProxySubOp.ANNOUNCE, ProxySubOp.JOIN, ProxySubOp.INFO, ProxySubOp.PAIR_REQUEST):
 			return None
 		return self.payload_u8(1)
 
@@ -104,20 +137,37 @@ class FrameProxy(FrameBase):
 
 	@cached_property
 	def proof(self) -> bytes|None:
-		'''The HMAC in PROOF, and the controller's in RESULT 0.'''
+		'''The HMAC in PROOF, and the controller's in RESULT 0 and
+		PAIR_STATUS 0.'''
 		op = self.sub_op
 		if (op == ProxySubOp.PROOF):
 			return self._bytes(1 + 2 * NONCE_SIZE, PROOF_SIZE)
 		if (op == ProxySubOp.RESULT) and (self.status == 0):
 			return self._bytes(4 + 2 * NONCE_SIZE, PROOF_SIZE)
+		if (op == ProxySubOp.PAIR_STATUS) and (self.status == 0):
+			return self._bytes(2 + PUBLIC_KEY_SIZE, PROOF_SIZE)
 		return None
 
 	@cached_property
 	def status(self) -> int|None:
-		'''The status byte of RESULT, as ProxyStatus numbers it.'''
-		if (self.sub_op != ProxySubOp.RESULT) or ((b := self._bytes(1, 1)) is None):
+		'''The status byte of RESULT, as ProxyStatus numbers it, and of
+		PAIR_STATUS, as ProxyPairStatus does.'''
+		if (self.sub_op not in (ProxySubOp.RESULT, ProxySubOp.PAIR_STATUS)) or ((b := self._bytes(1, 1)) is None):
 			return None
 		return b[0]
+
+	@cached_property
+	def public_key(self) -> bytes|None:
+		'''The controller's public key Pc, in ANNOUNCE of this library's
+		version and in PAIR_STATUS 0; the driver's Pd, in PAIR_REQUEST.'''
+		op = self.sub_op
+		if (op == ProxySubOp.ANNOUNCE) and (self.version == PROXY_VERSION):
+			return self._bytes(2, PUBLIC_KEY_SIZE)
+		if (op == ProxySubOp.PAIR_REQUEST):
+			return self._bytes(2, PUBLIC_KEY_SIZE)
+		if (op == ProxySubOp.PAIR_STATUS) and (self.status == 0):
+			return self._bytes(2, PUBLIC_KEY_SIZE)
+		return None
 
 	@cached_property
 	def lease(self) -> int|None:
@@ -144,8 +194,8 @@ class FrameProxy(FrameBase):
 	@property
 	def announces(self) -> bool:
 		'''Whether this is an ANNOUNCE, of any version: a controller whose
-		version this library does not speak is still one, and refuses a join
-		with RESULT 5, which says why.'''
+		version this library does not speak is still one, which public_key
+		None then tells.'''
 		return (self.sub_op == ProxySubOp.ANNOUNCE) and (self.version is not None)
 
 	def process(self) -> None:
@@ -164,4 +214,6 @@ class FrameProxy(FrameBase):
 			return f"proxy data #{self.counter}"
 		if (op == ProxySubOp.INFO):
 			return f"proxy info, mesh uid {self.mesh_uid}"
+		if (op == ProxySubOp.PAIR_STATUS):
+			return f"proxy pair status {self.status}"
 		return f"proxy {op.name.lower()}"

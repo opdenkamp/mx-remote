@@ -27,7 +27,7 @@ See README.md for full usage documentation.
 """
 
 from .remote.Remote import Remote
-from .remote.Proxy import ProxyConfig
+from .remote.Proxy import ProxyConfig, ProxyKeyPair, proxy_fingerprint
 from .remote.Auth import AuthFrame, AuthJoin, AuthNotConfigured, AuthPeer, AuthResend, AuthStatus, CarryPage, KeyControllerState
 from .auth.store import AuthMode, AuthStore, FileAuthStore
 from .auth.claim import ClaimCode, PairFlags, PairingCode, PairingKind, PairKey, PasswordSalt

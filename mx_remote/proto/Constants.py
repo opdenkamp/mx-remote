@@ -47,15 +47,16 @@ ROUTE_OWN_PROTOCOL = 0x36
 own unit in MX_ROUTE (0x08), which stays stamped 0x01."""
 
 PROXY_OPCODE = 0x59
-"""PROXY: a OneIP controller's driver proxy, which relays a mesh to one client
+"""PROXY: a OneIP controller's driver proxy, which relays a mesh to the clients
 on its uplink. Units drop it unread: it is the first opcode past their table."""
 
 PROXY_PORT = 8813
 """The UDP port a controller's driver proxy, and a client joined to it, send
 from and listen on."""
 
-PROXY_VERSION = 1
-"""The version byte of PROXY ANNOUNCE, JOIN and INFO this library speaks."""
+PROXY_VERSION = 2
+"""The version byte of PROXY ANNOUNCE, JOIN, INFO and PAIR_REQUEST this library
+speaks."""
 
 PROXY_ANNOUNCE_WINDOW = 30
 """How long a device stays a proxy controller after its last PROXY ANNOUNCE, in
@@ -563,26 +564,67 @@ class ProxySubOp(IntEnum):
 	'''One mx_remote frame, sealed.'''
 	INFO      = 7
 	'''The controller's mesh uid; sent inside DATA only.'''
+	PAIR_REQUEST = 8
+	'''A driver asks to be paired, with its public key and who it is; plain.'''
+	PAIR_STATUS  = 9
+	'''The controller's answer to every PAIR_REQUEST, as ProxyPairStatus
+	numbers it; plain.'''
 
 class ProxyStatus(IntEnum):
-	'''How a join to a controller's driver proxy stands. 0 to 5 are what the
+	'''How a join to a controller's driver proxy stands. 0 to 7 are what the
 	controller answers in PROXY RESULT; the rest are what this client concludes
 	by itself.'''
 	JOINED          = 0
 	BAD_PROOF       = 1
-	'''The key is wrong, or the controller has a new one.'''
+	'''The pairing key is wrong: the controller holds another pairing for
+	this client's uid.'''
 	PROXY_OFF       = 2
 	UID_REFUSED     = 3
 	'''This client's uid is the controller's own, a unit's, or another driver's.'''
 	NOT_JOINED      = 4
 	'''The controller holds no session for this client, as after a restart.'''
 	UNKNOWN_VERSION = 5
+	NOT_PAIRED      = 6
+	'''The controller holds no pairing for this client, or revoked it; the
+	client pairs again with the same key pair.'''
+	FULL            = 7
+	'''The controller has as many drivers joined as it takes; the client
+	tries again after 60 s.'''
 	LEASE_EXPIRED   = 0x100
 	'''No valid frame came from the controller for the length of the lease.'''
 	NO_ANSWER       = 0x101
 	'''A join went 10 s without an answer from the controller.'''
 	LEFT            = 0x102
 	'''The controller ended the session.'''
+	CONTROLLER_TOO_OLD = 0x103
+	'''The controller announces a proxy version other than 2, which this
+	client cannot pair with.'''
+	KEY_MISMATCH    = 0x104
+	'''Under the pinned proxy uid came a controller public key other than
+	the pinned one, in ANNOUNCE or in an approval. It is never taken: either
+	the controller was reset or replaced, or another host poses as it.'''
+
+class ProxyPairStatus(IntEnum):
+	'''How pairing with a controller's driver proxy stands. 0 to 5 are what
+	the controller answers in PROXY PAIR_STATUS; the rest are what this client
+	concludes by itself.'''
+	APPROVED        = 0
+	'''Approved, with the controller's proof of the pairing key.'''
+	WAITING         = 1
+	'''Listed on the controller's Drivers tab, waiting for the user.'''
+	REJECTED        = 2
+	'''The user rejected this key pair; the controller refuses it for an
+	hour.'''
+	PROXY_OFF       = 3
+	FULL            = 4
+	'''The controller holds 8 pairings, or lists 8 requests.'''
+	UNKNOWN_VERSION = 5
+	'''The controller speaks another version; the client stops asking.'''
+	EXPIRED         = 0x100
+	'''10 minutes of asking went unapproved; the client stops asking until
+	Remote.proxy_pair().'''
+	NO_ANSWER       = 0x101
+	'''10 s of asking went without any answer; the client keeps asking.'''
 
 class OsdPreviewAction(IntEnum):
 	'''What a preview command (0x53 kind 7) does with a unit's preview.'''

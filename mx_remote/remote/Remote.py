@@ -32,7 +32,7 @@ from .Device import Device
 from .Tree import DeviceTree
 from .AudioRoute import audio_path
 from ..Interface import ConnectionCallbacks, DeviceRegistry, MxrDeviceUid, BayLinks, BayBase, DeviceBase, MxrCallbacks, AudioEndpoint, AudioHop, OneIPDeviceSettings, OneIPPowerSaveSchedule, OneIPPtpMessages, OsdSyncContent, OsdSyncReport, OsdSyncRequest, ThirdPartyVendor, MeshOperationMessage, MeshConfig, MeshReplaceable, MeshReplaceUnit, MeshSetting, MeshBay, MeshBays, MeshPort, PortMetadata, PortMetadataField, PortMetadataStore, port_name_matches, OneIPStreamSources, DeviceTreeEntry, UnitStatus
-from ..proto.Constants import MXR_PROTOCOL_VERSION, THIRD_PARTY_PAYLOAD_MAX, DeviceFeature, Endpoints, OsdSyncWhat, MESH_REPLACE_NAME_MAX, MESH_REPLACE_UNITS_MAX, MeshReplaceResult, UNIT_MAX_TEMPERATURES, MESH_BAYS_MAX, ControllerRole, CONTROLLER_PARTS_MAX, OSD_SETTINGS_ASKED, OSD_SYNC_RECORDS_MAX, OSD_PREVIEW_TIMEOUT_MAX, OsdPreviewAction, OsdSyncState, ProxyStatus
+from ..proto.Constants import MXR_PROTOCOL_VERSION, THIRD_PARTY_PAYLOAD_MAX, DeviceFeature, Endpoints, OsdSyncWhat, MESH_REPLACE_NAME_MAX, MESH_REPLACE_UNITS_MAX, MeshReplaceResult, UNIT_MAX_TEMPERATURES, MESH_BAYS_MAX, ControllerRole, CONTROLLER_PARTS_MAX, OSD_SETTINGS_ASKED, OSD_SYNC_RECORDS_MAX, OSD_PREVIEW_TIMEOUT_MAX, OsdPreviewAction, OsdSyncState, ProxyPairStatus, ProxyStatus
 from ..proto.FrameDiscover import FrameDiscover, constructFrameDiscover
 from ..proto.Factory import process_mxr_frame
 from ..proto.FrameHello import FrameHello, constructFrameHello
@@ -287,13 +287,15 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
             interface's current address and is skipped while it has none.
             set_announce_interfaces() changes them while running.
         :param proxy: drive the mesh behind a OneIP controller's driver proxy
-            rather than the local network: join it with its driver key, and
-            send and take every frame sealed, by unicast on PROXY_PORT (8813),
-            to and from the controller alone. Nothing goes to the mesh
-            endpoints; they are opened to listen for the controller's uplink
-            hello only, whose address a new join follows. Needs the
-            mx_remote[proxy] extra. MxrCallbacks.on_proxy_join_status() reports
-            how the join stands, and Remote.proxy holds the session.
+            rather than the local network: pair with it where it asks, join it
+            with the pairing key, and send and take every frame sealed, by
+            unicast on PROXY_PORT (8813), to and from the controller alone.
+            Nothing goes to the mesh endpoints; they are opened to listen for
+            the controller's uplink hello and ANNOUNCE only, whose address a
+            new join follows. Needs the mx_remote[proxy] extra.
+            MxrCallbacks.on_proxy_pair_status() reports how pairing stands,
+            on_proxy_join_status() how the join does, and Remote.proxy holds
+            the session.
 
             Behind a controller, every unit's Device.address is the
             controller's; UnitStatus carries a unit's own. Overlay syncs and
@@ -407,16 +409,30 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
 
     @property
     def proxy(self) -> ProxyLink|None:
-        '''The session with a controller's driver proxy, None unless running
-        with Remote(proxy=...): its status and lease, the controller's
-        address, uplink uid and mesh_uid, and its name, serial and version
-        once its uplink hello was heard.'''
+        '''The pairing and session with a controller's driver proxy, None
+        unless running with Remote(proxy=...): its join and pairing status,
+        lease, both fingerprints, the controller's address, proxy uid and
+        mesh_uid, and its name, serial and version once its uplink hello was
+        heard.'''
         conn = self.conn
         return conn.link if isinstance(conn, ProxyConnection) else None
 
     def on_proxy_status(self, status:ProxyStatus, lease:int|None) -> None:
         '''Called by the proxy connection on every change of the join.'''
         self.callbacks.on_proxy_join_status(status, lease)
+
+    def on_proxy_pair_status(self, status:ProxyPairStatus) -> None:
+        '''Called by the proxy connection on every change of pairing.'''
+        link = self.proxy
+        self.callbacks.on_proxy_pair_status(status, link.fingerprint if link else '',
+                                            link.controller_fingerprint if link else '')
+
+    def proxy_pair(self) -> bool:
+        '''Ask the controller of Remote(proxy=...) to pair again, for another
+        10 minutes, after pairing stopped (EXPIRED or UNKNOWN_VERSION). Returns
+        False without a proxy, while joined, and while still asking.'''
+        conn = self.conn
+        return isinstance(conn, ProxyConnection) and conn.pair()
 
     def on_proxy_joined(self) -> None:
         '''Called by the proxy connection after every join: announce, and ask
@@ -2589,10 +2605,11 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         driver proxy reports it, then completes its configuration, as it has
         no bays to wait for. One from a sender not yet heard is dropped like
         any frame but a hello; the next, 10 s on, marks it.'''
-        if ((d := self.remotes.get(frame.remote_id)) is None) or not d.note_proxy_announce(frame.timestamp):
+        if ((d := self.remotes.get(frame.remote_id)) is None) \
+                or not d.note_proxy_announce(frame.timestamp, frame.public_key):
             return
         self.callbacks.on_proxy_controller_changed(d, True)
-        self.callbacks.on_proxy_found(d.remote_id, d.address, d.name, d.serial, d.version)
+        self.callbacks.on_proxy_found(d.remote_id, d.address, d.name, d.serial, d.version, frame.public_key)
         d.check_configuration_complete_timeout()
         d.call_callbacks()
 
