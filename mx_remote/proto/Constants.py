@@ -62,6 +62,14 @@ PROXY_PREVIEW_VERSION = 3
 """The version byte of PROXY PREVIEW_OPEN, PREVIEW_KEY and PREVIEW_CLOSE. A
 controller of PROXY_VERSION alone drops them unread, and joins all the same."""
 
+PROXY_PRESET_VERSION = 4
+"""The version byte of PROXY PRESET_SET, PRESET_RESULT and PRESET. A controller
+without the mesh preset drops them unread, and sends no PRESET."""
+
+PROXY_PRESET_WAIT = 5
+"""How long after a join a controller with the mesh preset has sent PRESET, in
+seconds: one that has not by then has no preset for drivers."""
+
 PROXY_ANNOUNCE_WINDOW = 30
 """How long a device stays a proxy controller after its last PROXY ANNOUNCE, in
 seconds: three of the 10 s periods it announces at."""
@@ -580,6 +588,62 @@ class ProxySubOp(IntEnum):
 	PREVIEW_CLOSE = 12
 	'''A driver no longer watches a unit's live preview; sent inside DATA
 	only, and not answered.'''
+	PRESET_SET    = 13
+	'''A driver switches the mesh's network preset; sent inside DATA only.'''
+	PRESET_RESULT = 14
+	'''The controller's answer to every PRESET_SET; sent inside DATA only.'''
+	PRESET        = 15
+	'''The mesh's network preset and the outputs marked for AES67 export; sent
+	inside DATA only.'''
+
+class OneIPMeshPreset(IntEnum):
+	'''A OneIP mesh's network preset: the settings its units run their PTP,
+	DSCP and AES67 flow with, as the majority of the units has them.'''
+	CUSTOM = 0
+	'''The majority's settings match no preset.'''
+	ONEIP  = 1
+	'''OneIP audio: PTP domain 127, DSCP CS2, no AES67 flow. Multichannel
+	bitstreams, such as 5.1 to a ProAmp8, pass.'''
+	AES67  = 2
+	'''AES67: PTP domain 0 with the AES67 intervals, DSCP AF41 and every
+	unit's AES67 flow on, for receivers outside the mesh. PCM only.'''
+	NONE   = 0xFF
+	'''No unit reports its settings.'''
+	UNKNOWN = -1
+	'''A preset this library has no name for.'''
+
+ONEIP_MESH_PRESETS_WRITABLE = (OneIPMeshPreset.ONEIP, OneIPMeshPreset.AES67)
+"""The presets a driver can switch a mesh to."""
+
+class ProxyPresetStatus(IntEnum):
+	'''What a controller answers in PROXY PRESET_RESULT.'''
+	TAKEN          = 0
+	'''The settings went to every unit, which need not have applied them yet:
+	PRESET reports what they run.'''
+	UNKNOWN_PRESET = 1
+	NOT_LEADING    = 2
+	'''The controller follows another, which writes the mesh's settings.'''
+	FAILED         = 3
+	'''Nothing changed.'''
+	PARTLY         = 4
+	'''The settings went to every unit, but marking an input's streams failed,
+	as for an encoder that is offline.'''
+	REFUSED        = 5
+	'''The controller writes no preset for drivers.'''
+	UNKNOWN        = -1
+	'''An answer this library has no name for.'''
+
+class ProxyAes67OutputState(IntEnum):
+	'''How an output marked for AES67 export stands, in PROXY PRESET.'''
+	SENT     = 0
+	'''Its AES67 flow goes out.'''
+	PENDING  = 1
+	NO_FLOW  = 2
+	'''Its source runs no AES67 flow.'''
+	UNROUTED = 3
+	'''No source is routed to it.'''
+	UNKNOWN  = -1
+	'''A state this library has no name for.'''
 
 class ProxyPreviewStatus(IntEnum):
 	'''What a controller answers in PROXY PREVIEW_KEY.'''

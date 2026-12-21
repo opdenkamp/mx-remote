@@ -190,6 +190,36 @@ Behind a controller:
 `target_ip`, `mesh_device`, `dedicated_controller`, `osd_sync` and
 `announce_interfaces` cannot be combined with `proxy`.
 
+#### The mesh's network preset
+
+The controller reports the mesh's network preset, as the majority of its units
+runs it, and switches it for a driver:
+
+- `OneIPMeshPreset.ONEIP`: OneIP audio, which passes multichannel bitstreams
+  such as 5.1 to a ProAmp8;
+- `OneIPMeshPreset.AES67`: every unit's AES67 flow on, PCM only, for AES67
+  receivers outside the mesh;
+- `CUSTOM` when the majority's settings match neither, `NONE` when no unit
+  reports them.
+
+```python
+class MyCallbacks(mx_remote.MxrCallbacks):
+    def on_proxy_mesh_preset(self, preset, outputs):
+        ...   # preset None: this controller has no preset for drivers
+
+status = await mx.proxy_set_preset(mx_remote.OneIPMeshPreset.AES67)
+```
+
+- `mx.proxy.mesh_preset` holds the controller's report, `mx.proxy.aes67_outputs`
+  the outputs it marked for AES67 export with how each stands, and
+  `on_proxy_mesh_preset` reports each change of either.
+- `proxy_set_preset()` returns the controller's `ProxyPresetStatus`, or `None`
+  without an answer within 5 s. `TAKEN` means the settings went to every unit,
+  not that the units applied them: show `mesh_preset`, not what was written.
+- A controller that sends no preset within 5 s of a join has none for drivers,
+  as an older one does: `mx.proxy.preset_supported` is then `False`,
+  `on_proxy_mesh_preset` reports `None`, and `proxy_set_preset()` is refused.
+
 ### Device
 
 A `DeviceBase` represents a physical device on the network (a Pulse-Eight neo matrix, OneIP unit, or ProAmp8 amplifier). Devices are automatically registered when they respond to discovery requests.

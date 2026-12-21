@@ -33,7 +33,9 @@ from .proto.Multiviewer import (
 	MultiviewerHDCPMode,
 )
 from .proto.Svd import SvdMap, lookup_svd
-from typing import Any, Callable, NamedTuple
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple
+if TYPE_CHECKING:
+	from .proto.FrameProxy import ProxyAes67Output
 from .Uid import MxrDeviceUid, MxrBayUid
 
 _LOGGER = logging.getLogger(__name__)
@@ -5463,6 +5465,16 @@ class MxrCallbacks:
         NOT_PAIRED. CONTROLLER_TOO_OLD and KEY_MISMATCH come from frames
         anyone can send and change nothing; KEY_MISMATCH wants the user to
         check the controller. '''
+        pass
+
+    def on_proxy_mesh_preset(self, preset:'OneIPMeshPreset|None', outputs:'tuple[ProxyAes67Output, ...]') -> None:
+        ''' called, with Remote(proxy=...), on every change of the mesh
+        preset the controller reports: 'preset' as the majority of its units
+        runs, and 'outputs' those it marked for AES67 export, lowest bay first.
+        'preset' is None, with no outputs, once a session went
+        PROXY_PRESET_WAIT seconds without one, when Remote.proxy.preset_supported
+        is False: the controller has no mesh preset for drivers, and
+        Remote.proxy_set_preset() is refused. '''
         pass
 
     def on_auth(self, event:Any) -> None:

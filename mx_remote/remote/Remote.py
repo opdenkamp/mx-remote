@@ -33,7 +33,7 @@ from .Device import Device
 from .Tree import DeviceTree
 from .AudioRoute import audio_path
 from ..Interface import ConnectionCallbacks, DeviceRegistry, MxrDeviceUid, BayLinks, BayBase, DeviceBase, MxrCallbacks, AudioEndpoint, AudioHop, OneIPDeviceSettings, OneIPPowerSaveSchedule, OneIPPtpMessages, OsdSyncContent, OsdSyncReport, OsdSyncRequest, ThirdPartyVendor, MeshOperationMessage, MeshConfig, MeshReplaceable, MeshReplaceUnit, MeshSetting, MeshBay, MeshBays, MeshPort, PortMetadata, PortMetadataField, PortMetadataStore, port_name_matches, OneIPStreamSources, DeviceTreeEntry, UnitStatus
-from ..proto.Constants import MXR_PROTOCOL_VERSION, THIRD_PARTY_PAYLOAD_MAX, DeviceFeature, Endpoints, OsdSyncWhat, MESH_REPLACE_NAME_MAX, MESH_REPLACE_UNITS_MAX, MeshReplaceResult, UNIT_MAX_TEMPERATURES, MESH_BAYS_MAX, ControllerRole, CONTROLLER_PARTS_MAX, OSD_SETTINGS_ASKED, OSD_SYNC_RECORDS_MAX, OSD_PREVIEW_TIMEOUT_MAX, OsdPreviewAction, OsdSyncState, ProxyPairStatus, ProxyStatus
+from ..proto.Constants import MXR_PROTOCOL_VERSION, THIRD_PARTY_PAYLOAD_MAX, DeviceFeature, Endpoints, OsdSyncWhat, MESH_REPLACE_NAME_MAX, MESH_REPLACE_UNITS_MAX, MeshReplaceResult, UNIT_MAX_TEMPERATURES, MESH_BAYS_MAX, ControllerRole, CONTROLLER_PARTS_MAX, OSD_SETTINGS_ASKED, OSD_SYNC_RECORDS_MAX, OSD_PREVIEW_TIMEOUT_MAX, OsdPreviewAction, OsdSyncState, ProxyPairStatus, ProxyStatus, ONEIP_MESH_PRESETS_WRITABLE, OneIPMeshPreset, ProxyPresetStatus
 from ..proto.FrameDiscover import FrameDiscover, constructFrameDiscover
 from ..proto.Factory import process_mxr_frame
 from ..proto.FrameHello import FrameHello, constructFrameHello
@@ -68,7 +68,7 @@ from ..proto.FrameV2IPPowerSave import FrameV2IPPowerSave
 from ..proto.FrameV2IPPrivacy import FrameV2IPPrivacy
 from ..proto.FrameV2IPSettingsAll import FrameV2IPSettingsAll
 from ..proto.FrameV2IPOsdSync import FrameV2IPOsdSync, OsdReportFrom
-from ..proto.FrameProxy import FrameProxy, ProxyPreviewKey
+from ..proto.FrameProxy import FrameProxy, ProxyPresetResult, ProxyPreviewKey
 from .OsdSync import LogoServer, OsdSender, OSD_SYNC_ASK_WINDOW, PASS_GAP, osd_content_refusal, slots_of
 from ..proto.Constants import (ONEIP_DEVICE_SETTINGS_REPORTED_ONLY, ONEIP_DSCP_MAX, ONEIP_IR_PROFILE_MAX, ONEIP_PTP_DOMAIN_MAX, ONEIP_SINK_ROTATION_MAX,
                                OneIPPowerSaveLevel, OneIPPtpMode,
@@ -82,6 +82,10 @@ import traceback
 from ..const import MX_MCAST_UDP_IP, MX_MCAST_UDP_PORT
 
 _LOGGER = logging.getLogger(__name__)
+
+PROXY_PRESET_ANSWER_TIMEOUT = 5.0
+'''How long Remote.proxy_set_preset() waits for the controller's answer by
+default, in seconds.'''
 
 # The opcodes a device accepts from a sender it has no record of: the
 # announcement itself, and the discover asking for one. A unit drops a
@@ -369,6 +373,8 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         self._hello_due = 0.0
         self._probe_failures = 0
         self._tasks:set[asyncio.Task[None]] = set()
+        self._preset_waits:list[tuple[int, asyncio.Future[ProxyPresetStatus]]] = []
+        '''Every proxy_set_preset() awaiting its answer, oldest first.'''
         self._uid:bytes|None = None
         self._uid_path = uid_path
         self._local_ip = local_ip
@@ -447,6 +453,62 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
     def on_proxy_preview_key(self, key:ProxyPreviewKey) -> None:
         '''Called by the proxy connection with every PREVIEW_KEY.'''
         self._previews.proxy_key(key)
+
+    async def proxy_set_preset(self, preset:OneIPMeshPreset,
+                               timeout:float=PROXY_PRESET_ANSWER_TIMEOUT) -> ProxyPresetStatus|None:
+        '''Ask the controller of Remote(proxy=...) to switch its mesh to
+        preset, ONEIP or AES67, and return its answer, None when there was
+        none within timeout seconds.
+
+        TAKEN and PARTLY mean the settings went to every unit, not that the
+        units applied them: Remote.proxy.mesh_preset reports what the mesh runs,
+        and on_proxy_mesh_preset() each change of it.
+
+        Refused, returning None, for any other preset, without a proxy or a
+        session, and while Remote.proxy.preset_supported is False.'''
+        link = self.proxy
+        name = getattr(preset, 'name', str(preset))
+        why = None
+        if (preset not in ONEIP_MESH_PRESETS_WRITABLE):
+            why = 'only ONEIP and AES67 are written'
+        elif (link is None):
+            why = 'not running with a driver proxy'
+        elif (link.preset_supported is False):
+            why = 'the controller has no mesh preset for drivers'
+        if (why is None):
+            future:asyncio.Future[ProxyPresetStatus] = asyncio.get_running_loop().create_future()
+            wait = (int(preset), future)
+            self._preset_waits.append(wait)
+            try:
+                if not link.set_preset(preset):   # type: ignore[union-attr]
+                    why = 'not joined'
+                else:
+                    try:
+                        return await asyncio.wait_for(future, timeout)
+                    except asyncio.TimeoutError:
+                        _LOGGER.warning(f"the controller did not answer switching the mesh to {name}")
+                        return None
+            finally:
+                if wait in self._preset_waits:
+                    self._preset_waits.remove(wait)
+        _LOGGER.warning(f"not switching the mesh to {name}: {why}")
+        return None
+
+    def on_proxy_preset_result(self, result:ProxyPresetResult) -> None:
+        '''Called by the proxy connection with every PRESET_RESULT: the answer
+        to the oldest proxy_set_preset() still waiting for that preset.'''
+        for wait in self._preset_waits:
+            if (wait[0] == result.preset) and not wait[1].done():
+                self._preset_waits.remove(wait)
+                wait[1].set_result(result.status)
+                return
+
+    def on_proxy_preset_changed(self) -> None:
+        '''Called by the proxy connection on every change of the mesh preset
+        it holds.'''
+        link = self.proxy
+        if (link is not None):
+            self.callbacks.on_proxy_mesh_preset(link.mesh_preset, link.aes67_outputs)
 
     @property
     def library_version(self) -> str:

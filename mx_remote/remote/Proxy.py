@@ -49,13 +49,14 @@ import struct
 from dataclasses import dataclass, field
 from typing import Callable
 from ..const import MX_BCAST_UDP_PORT, MX_MCAST_UDP_IP, MX_MCAST_UDP_PORT
-from ..proto.Constants import (PROXY_OPCODE, PROXY_PORT, PROXY_VERSION, Endpoints, ProxyPairStatus, ProxyStatus,
-                               ProxySubOp)
+from ..proto.Constants import (PROXY_OPCODE, PROXY_PORT, PROXY_PRESET_WAIT, PROXY_VERSION, Endpoints, OneIPMeshPreset,
+                               ProxyPairStatus, ProxyStatus, ProxySubOp)
 from ..proto.Text import wire_text
 from ..proto.FrameProxy import (COUNTER_SIZE, HEADER_SIZE, NONCE_SIZE, PAIR_FIELD_LIMITS, PROOF_SIZE,
-                                PUBLIC_KEY_SIZE, TAG_SIZE, ProxyPreviewKey, join_payload, leave_payload,
-                                pair_request_payload, pair_text_error, preview_close_payload, preview_open_payload,
-                                proof_payload, proxy_frame)
+                                PUBLIC_KEY_SIZE, TAG_SIZE, ProxyAes67Output, ProxyMeshPreset, ProxyPresetResult,
+                                ProxyPreviewKey, join_payload, leave_payload, pair_request_payload, pair_text_error,
+                                preset_set_payload, preview_close_payload, preview_open_payload, proof_payload,
+                                proxy_frame)
 from ..Uid import MxrDeviceUid
 
 try:
@@ -323,6 +324,10 @@ class _Session:
     lease:int
     heard:float
     '''When a valid DATA from the controller last arrived.'''
+    since:float
+    '''When the controller accepted the join.'''
+    preset_heard:bool = False
+    '''Whether a PRESET came in this session.'''
     sent:int = 0
     window:ReplayWindow = field(default_factory=ReplayWindow)
 
@@ -359,7 +364,9 @@ class ProxyLink:
     and returns the bytes written. deliver(frame, address) hands on a mesh
     frame the controller relayed. report(status, lease) tells how the join
     stands, paired(status) how pairing does, and joined() follows every join.
-    previewed(key) hands on every PREVIEW_KEY.
+    previewed(key) hands on every PREVIEW_KEY, answered(result) every
+    PRESET_RESULT, and preset_changed() follows every change of mesh_preset,
+    aes67_outputs or preset_supported.
 
     It joins first. A controller holding no pairing for it answers
     NOT_PAIRED, and it then pairs, then joins.'''
@@ -367,7 +374,9 @@ class ProxyLink:
     def __init__(self, config:ProxyConfig, own_uid:bytes, send:Callable[[bytes, str], int],
                  deliver:Callable[[bytes, str], None], report:Callable[[ProxyStatus, int|None], None],
                  joined:Callable[[], None], paired:Callable[[ProxyPairStatus], None]|None=None,
-                 previewed:Callable[[ProxyPreviewKey], None]|None=None) -> None:
+                 previewed:Callable[[ProxyPreviewKey], None]|None=None,
+                 answered:Callable[[ProxyPresetResult], None]|None=None,
+                 preset_changed:Callable[[], None]|None=None) -> None:
         self.uplink_uid:MxrDeviceUid = config.uplink_uid  # type: ignore[assignment]
         self._uc = self.uplink_uid.byte_value
         self._ud = bytes(own_uid)
@@ -385,6 +394,8 @@ class ProxyLink:
         self._report = report
         self._paired = paired or (lambda status: None)
         self._previewed = previewed or (lambda key: None)
+        self._answered = answered or (lambda result: None)
+        self._preset_changed = preset_changed or (lambda: None)
         self._joined = joined
         self.address = config.controller
         '''The controller's uplink address, which every frame goes to.'''
@@ -397,6 +408,16 @@ class ProxyLink:
         '''This client's fingerprint.'''
         self.mesh_uid:MxrDeviceUid|None = None
         '''The controller's uid on its mesh, from INFO, None until it came.'''
+        self.mesh_preset:OneIPMeshPreset|None = None
+        '''The mesh's network preset, from the controller's last PRESET, None
+        until one came or while preset_supported is False.'''
+        self.aes67_outputs:tuple[ProxyAes67Output, ...] = ()
+        '''The outputs the controller marked for AES67 export, lowest bay
+        first, from its last PRESET.'''
+        self.preset_supported:bool|None = None
+        '''Whether the controller has the mesh preset: True once a PRESET came,
+        False after a session went PROXY_PRESET_WAIT seconds without one, None
+        before either.'''
         self.name:str|None = None
         self.serial:str|None = None
         self.version:str|None = None
@@ -476,6 +497,22 @@ class ProxyLink:
     def preview_close(self, unit:MxrDeviceUid|bytes) -> bool:
         '''Stop the relay of unit's live preview at once (PREVIEW_CLOSE).'''
         return self.transmit(proxy_frame(self._ud, preview_close_payload(MxrDeviceUid(unit).byte_value))) > 0
+
+    def set_preset(self, preset:OneIPMeshPreset|int) -> bool:
+        '''Ask the controller to switch the mesh to preset (PRESET_SET). It
+        answers with PRESET_RESULT, and with PRESET once the preset changed.
+        False when it did not go.'''
+        return self.transmit(proxy_frame(self._ud, preset_set_payload(int(preset)))) > 0
+
+    def _take_preset(self, report:ProxyMeshPreset|None, supported:bool) -> None:
+        '''Hold the controller's PRESET, or None for a controller without
+        one, reporting a change.'''
+        preset = None if (report is None) else report.preset
+        outputs = () if (report is None) else report.outputs
+        if (preset, outputs, supported) == (self.mesh_preset, self.aes67_outputs, self.preset_supported):
+            return
+        self.mesh_preset, self.aes67_outputs, self.preset_supported = preset, outputs, supported
+        self._preset_changed()
 
     def leave(self) -> None:
         '''End the session, telling the controller, and stop pairing.'''
@@ -606,6 +643,8 @@ class ProxyLink:
         if (self._join is not None) and ((now - self._join.since) >= JOIN_TIMEOUT):
             self._fail(self._join, ProxyStatus.NO_ANSWER, now)
         s = self._session
+        if (s is not None) and not s.preset_heard and ((now - s.since) >= PROXY_PRESET_WAIT):
+            self._take_preset(None, False)
         if (s is not None) and ((now - s.heard) >= s.lease):
             self._end(ProxyStatus.LEASE_EXPIRED, now)
         if (self._session is None) and (self._join is None) and self._may_join(self.address, now):
@@ -666,7 +705,7 @@ class ProxyLink:
                 # this client.
                 return
             d2c, c2d = session_keys(self._key, nd, nc, self._ud, self._uc)
-            self._session = _Session(address=address, d2c=d2c, c2d=c2d, lease=lease, heard=now)
+            self._session = _Session(address=address, d2c=d2c, c2d=c2d, lease=lease, heard=now, since=now)
             self._join = None
             self._retry.pop(address, None)
             self.address = address
@@ -718,8 +757,8 @@ class ProxyLink:
         if (parsed[1] != PROXY_OPCODE):
             self._deliver(inner, address)
             return
-        # PROXY inside DATA: INFO, PREVIEW_KEY and LEAVE from the controller,
-        # nothing else.
+        # PROXY inside DATA: INFO, PREVIEW_KEY, PRESET_RESULT, PRESET and LEAVE
+        # from the controller, nothing else.
         if (parsed[0] != self.uplink_uid) or (len(parsed[2]) < 1):
             return
         p = parsed[2]
@@ -727,6 +766,11 @@ class ProxyLink:
             self.mesh_uid = MxrDeviceUid(p[2:18])
         elif (p[0] == ProxySubOp.PREVIEW_KEY) and ((key := ProxyPreviewKey.parse(p)) is not None):
             self._previewed(key)
+        elif (p[0] == ProxySubOp.PRESET_RESULT) and ((result := ProxyPresetResult.parse(p)) is not None):
+            self._answered(result)
+        elif (p[0] == ProxySubOp.PRESET) and ((report := ProxyMeshPreset.parse(p)) is not None):
+            s.preset_heard = True
+            self._take_preset(report, True)
         elif (p[0] == ProxySubOp.LEAVE):
             self._end(ProxyStatus.LEFT, now)
 
@@ -895,7 +939,8 @@ class ProxyConnection:
         assert (uid is not None)
         self.link = ProxyLink(self._config, bytes(uid), self._send, self._deliver,
                               self._callbacks.on_proxy_status, self._callbacks.on_proxy_joined,
-                              self._callbacks.on_proxy_pair_status, self._callbacks.on_proxy_preview_key)
+                              self._callbacks.on_proxy_pair_status, self._callbacks.on_proxy_preview_key,
+                              self._callbacks.on_proxy_preset_result, self._callbacks.on_proxy_preset_changed)
         self._closed = False
         self.link.tick(self._clock())
         self._callbacks.on_connection_made()
@@ -955,3 +1000,5 @@ class ProxyCallbacks:
     def on_proxy_joined(self) -> None: ...
     def on_proxy_pair_status(self, status:ProxyPairStatus) -> None: ...
     def on_proxy_preview_key(self, key:ProxyPreviewKey) -> None: ...
+    def on_proxy_preset_result(self, result:ProxyPresetResult) -> None: ...
+    def on_proxy_preset_changed(self) -> None: ...

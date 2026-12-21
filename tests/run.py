@@ -90,6 +90,7 @@ SUITES = [
     'rtpjpeg',      # RFC 2435 pictures put back together from a live preview
     'previewrx',    # receiving a unit's live preview: joining, decrypting, following
     'previewproxy', # a live preview behind a driver proxy: the key from the controller, and its relay
+    'proxypreset',  # the mesh's network preset behind a driver proxy: switched, reported, and absent
     'uid',          # a device uid's text, and what it equals
     'deprecated',   # the V2IP names 5.11.0 exported still resolve, with a warning
 ]

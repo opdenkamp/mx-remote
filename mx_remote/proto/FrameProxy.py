@@ -13,9 +13,10 @@ is on, ANNOUNCE under that uid every 10 s. A client pairs once, which the user
 approves on the controller, then joins with the pairing key, after which every
 frame between the two goes sealed in DATA.
 
-The layout is driver-proxy.md's, version 2, and version 3 for the three
-PREVIEW sub-ops, which a dedicated controller and a OneIP mesh controller both
-run: units drop the opcode unread. After the sub-op
+The layout is driver-proxy.md's, version 2, version 3 for the three PREVIEW
+sub-ops and version 4 for the three PRESET sub-ops, which a dedicated
+controller and a OneIP mesh controller both run: units drop the opcode
+unread. After the sub-op
 byte, every integer is big endian, unlike the rest of mx_remote.
 
     ANNOUNCE      0, version, Pc[32]
@@ -35,6 +36,10 @@ byte, every integer is big endian, unlike the rest of mx_remote.
                   key version u32, IV[8], full id, stream key[16]
                                                  (inside DATA only)
     PREVIEW_CLOSE 12, version, unit uid[16]      (inside DATA only)
+    PRESET_SET    13, version, preset            (inside DATA only)
+    PRESET_RESULT 14, version, preset asked, status  (inside DATA only)
+    PRESET        15, version, preset, count, then count outputs of unit
+                  uid[16], bay u16, state        (inside DATA only)
 '''
 
 from __future__ import annotations
@@ -44,8 +49,9 @@ import socket
 import struct
 from .FrameBase import FrameBase
 from .Text import printable_latin1
-from .Constants import (PROXY_OPCODE, PROXY_PREVIEW_VERSION, PROXY_VERSION, MXR_OPCODE_VERSIONS, ProxyPreviewStatus,
-						ProxySubOp, decode_enum)
+from .Constants import (PROXY_OPCODE, PROXY_PRESET_VERSION, PROXY_PREVIEW_VERSION, PROXY_VERSION, MXR_OPCODE_VERSIONS,
+						OneIPMeshPreset, ProxyAes67OutputState, ProxyPresetStatus, ProxyPreviewStatus, ProxySubOp,
+						decode_enum)
 from ..Uid import MxrDeviceUid
 
 NONCE_SIZE = 16
@@ -165,6 +171,72 @@ class ProxyPreviewKey:
 		if (self.status == ProxyPreviewStatus.ENCRYPTED):
 			p += self.key_id + self.key_generator + struct.pack('>I', self.key_version) + self.iv \
 				+ bytes([self.full_id]) + self.stream_key
+		return p
+
+def preset_set_payload(preset:int) -> bytes:
+	return bytes([ProxySubOp.PRESET_SET, PROXY_PRESET_VERSION, preset])
+
+@dataclass(frozen=True)
+class ProxyPresetResult:
+	'''A controller's PRESET_RESULT: its answer to a PRESET_SET.'''
+	preset: int
+	'''The preset number PRESET_SET asked for.'''
+	status: ProxyPresetStatus
+
+	@staticmethod
+	def parse(p:bytes) -> 'ProxyPresetResult|None':
+		'''The PRESET_RESULT payload p, None when it is not one this library
+		reads: another version, or cut short.'''
+		if (len(p) < 4) or (p[0] != ProxySubOp.PRESET_RESULT) or (p[1] != PROXY_PRESET_VERSION):
+			return None
+		return ProxyPresetResult(p[2], decode_enum(ProxyPresetStatus, p[3]))  # type: ignore[arg-type]
+
+	def payload(self) -> bytes:
+		'''As the controller sends it.'''
+		return bytes([ProxySubOp.PRESET_RESULT, PROXY_PRESET_VERSION, self.preset, self.status])
+
+PRESET_OUTPUT_SIZE = 19
+'''One output in PRESET: unit uid 16, bay 2, state 1.'''
+
+@dataclass(frozen=True)
+class ProxyAes67Output:
+	'''An output the controller marked for AES67 export, as PRESET reports it.'''
+	unit: MxrDeviceUid
+	'''The output's unit, which identifies the output: the controller's
+	output table holds one output per unit.'''
+	bay: int
+	'''The output's place in the controller's output table, from 1: the bay
+	the controller's own API names it by, not the unit's port number. 0 is
+	the controller's own place, which a unit holds only when it led the mesh
+	before this controller took over. It changes when the mesh's bays are
+	renumbered.'''
+	state: ProxyAes67OutputState
+
+@dataclass(frozen=True)
+class ProxyMeshPreset:
+	'''A controller's PRESET: the mesh's network preset, and the outputs marked
+	for AES67 export, lowest bay first.'''
+	preset: OneIPMeshPreset
+	outputs: tuple[ProxyAes67Output, ...] = ()
+
+	@staticmethod
+	def parse(p:bytes) -> 'ProxyMeshPreset|None':
+		'''The PRESET payload p, None when it is not one this library reads:
+		another version, or shorter than its count of outputs.'''
+		if (len(p) < 4) or (p[0] != ProxySubOp.PRESET) or (p[1] != PROXY_PRESET_VERSION) \
+				or (len(p) < 4 + p[3] * PRESET_OUTPUT_SIZE):
+			return None
+		outputs = []
+		for at in range(4, 4 + p[3] * PRESET_OUTPUT_SIZE, PRESET_OUTPUT_SIZE):
+			outputs.append(ProxyAes67Output(MxrDeviceUid(bytes(p[at:at + 16])), struct.unpack_from('>H', p, at + 16)[0],
+											decode_enum(ProxyAes67OutputState, p[at + 18])))  # type: ignore[arg-type]
+		return ProxyMeshPreset(decode_enum(OneIPMeshPreset, p[2]), tuple(outputs))  # type: ignore[arg-type]
+
+	def payload(self) -> bytes:
+		'''As the controller sends it.'''
+		p = bytes([ProxySubOp.PRESET, PROXY_PRESET_VERSION, self.preset, len(self.outputs)])
+		for o in self.outputs:
+			p += o.unit.byte_value + struct.pack('>HB', o.bay, o.state)
 		return p
 
 class FrameProxy(FrameBase):

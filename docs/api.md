@@ -582,13 +582,29 @@ See [Behind a OneIP controller](configuration.md#behind-a-oneip-controller).
 .. autofunction:: mx_remote.proxy_fingerprint
 
 .. autoclass:: mx_remote.remote.Proxy.ProxyLink
-   :members: address, uplink_uid, controller_key, pinned, status, pair_status, pairing, lease, joined, fingerprint, controller_fingerprint, mesh_uid, name, serial, version, preview_open, preview_close
+   :members: address, uplink_uid, controller_key, pinned, status, pair_status, pairing, lease, joined, fingerprint, controller_fingerprint, mesh_uid, name, serial, version, preview_open, preview_close, mesh_preset, aes67_outputs, preset_supported, set_preset
 
 .. autoclass:: mx_remote.proto.FrameProxy.ProxyPreviewKey
    :members:
 
 .. autoclass:: mx_remote.proto.Constants.ProxyPreviewStatus
    :members:
+
+.. autoclass:: mx_remote.proto.Constants.OneIPMeshPreset
+   :members:
+
+.. autodata:: mx_remote.proto.Constants.ONEIP_MESH_PRESETS_WRITABLE
+
+.. autoclass:: mx_remote.proto.Constants.ProxyPresetStatus
+   :members:
+
+.. autoclass:: mx_remote.proto.FrameProxy.ProxyAes67Output
+   :members:
+
+.. autoclass:: mx_remote.proto.Constants.ProxyAes67OutputState
+   :members:
+
+.. autodata:: mx_remote.proto.Constants.PROXY_PRESET_WAIT
 
 .. autoclass:: mx_remote.proto.Constants.ProxyPairStatus
    :members:
