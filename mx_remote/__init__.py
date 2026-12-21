@@ -29,6 +29,8 @@ See README.md for full usage documentation.
 from .remote.Remote import Remote
 from .remote.Proxy import ProxyConfig, ProxyKeyPair, proxy_fingerprint
 from .remote.Auth import AuthFrame, AuthJoin, AuthNotConfigured, AuthPeer, AuthResend, AuthStatus, CarryPage, KeyControllerState
+from .remote.Preview import OneIPPreview, OneIPPreviewFrame, OneIPPreviewState
+from .proto.RtpJpeg import JpegFrame, RtpJpegAssembler
 from .auth.store import AuthMode, AuthStore, FileAuthStore
 from .auth.claim import ClaimCode, PairFlags, PairingCode, PairingKind, PairKey, PasswordSalt
 from .auth.login import MeshLogin

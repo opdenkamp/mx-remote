@@ -409,7 +409,60 @@ print(device.oneip_preview)       # '239.7.8.9', or None: no report, or no previ
 
 Only the device's own report names it; another sender's configuration about the
 device leaves it alone. A group of 0, or a block too short to hold one, is
-firmware that sends no preview.
+firmware that sends no preview. A group means the device was asked to send,
+not that pictures flow: none come in power save.
+
+#### Receiving it
+
+A device sends its preview all the time once its video processor is up: up to
+320x256 at 25 fps, about 13 KB a picture. Nothing asks for it; a receiver joins
+the group and puts each picture's packets back together as a JPEG file.
+
+```python
+preview = await mx.open_oneip_preview(device)     # None for a device that is not OneIP
+
+frame = preview.frame          # the newest picture, or None before the first
+if frame is not None:
+    jpeg, size, age = frame.jpeg, (frame.width, frame.height), time.time() - frame.received
+
+async for frame in preview:    # every new picture, skipping to the newest; ends after 3 s without one
+    ...
+
+preview.close()                # the last open preview of a device leaves its group
+```
+
+`on_frame=` takes a callback instead, called on the event loop with every
+picture. Every open preview of one device shares one socket, joined on the
+client's `local_ip`. The receiver follows the device when it reports another
+group, or none, and rejoins when `update_config()` moves `local_ip`.
+
+`preview.state` says why no pictures come:
+
+| State | Meaning |
+|---|---|
+| `NO_GROUP` | the device reports no group |
+| `PENDING` | joined, but the device has not reported its privacy since it may have restarted, and its packets carry an encrypted preview's counter |
+| `WAITING` | joined and readable, but no whole picture yet |
+| `RECEIVING` | a whole picture came since the group was joined |
+| `UNDECRYPTABLE` | encrypted, and `preview.undecryptable_reason` says why: no frame authentication, or no mesh key held matches |
+| `CLOSED` | closed |
+
+Opening the preview of a device that has not reported its privacy asks for the
+report. A device that encrypts nothing may never report; its packets
+carry no header extension, where every encrypted one carries its counter in
+one, so they are read as they come.
+
+A mesh member sends its preview off-board encrypted, so receiving one needs
+frame authentication (`Remote(auth=...)`) paired into that mesh; the receiver
+builds the cipher itself, again whenever the device's `oneip_privacy` or the
+keys held change. `preview.joined_at` and `preview.last_datagram` show a group
+joined with nothing arriving, which is the switch: IGMP snooping without a
+querier or a router port, or fast leave.
+
+The preview does not pass a controller's driver proxy, and
+`open_oneip_preview()` refuses with `proxy`. On Windows, where no socket binds
+to a group's address, whether two previews open at once keep apart is not
+established.
 
 ### VLAN
 
@@ -652,8 +705,9 @@ refused before it is sent.
 #### Live preview
 
 A unit whose video processor can encrypt its output's live preview reports it
-as a fourth entry, `oneip_privacy.preview`. A client running frame
-authentication decrypts that preview under the mesh key it holds:
+as a fourth entry, `oneip_privacy.preview`. `open_oneip_preview()` decrypts it
+as it receives it (see Receiving it, above); a client receiving the packets
+itself decrypts them under the mesh key it holds:
 
 ```python
 cipher = mx.auth_preview_cipher(unit.remote_id)   # None until it can decrypt

@@ -9,7 +9,7 @@
 from functools import cached_property, wraps
 import logging
 import asyncio
-from typing import Any
+from typing import Any, Callable
 from ..compat import override
 import aiofiles
 import aiohttp
@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from .ConnectionAsync import Announcer, ConnectionAsync
 from .Proxy import ProxyConfig, ProxyConnection, ProxyLink, proxy_available
 from .Auth import RemoteAuth
+from .Preview import OneIPPreview, OneIPPreviewFrame, PreviewHub
 from ..auth.frame import Signed, is_signed
 from ..auth.store import AuthStore
 from ..const import MXR_HELLO_INTERVAL_MIN, MXR_HELLO_INTERVAL_RAND, __version__
@@ -385,6 +386,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         self._metadata = MetadataKeeper()
         self._osd_queued = asyncio.Event()
         self._logos = LogoServer()
+        self._previews = PreviewHub(self)
         self._logo_port = logo_port
         # Whether some peer has to be reached by broadcast as well, whether this
         # client's own multicast fails, and when a hello last went to the
@@ -694,6 +696,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
                 # The sync units hold names the port, which the move keeps.
                 await self._logos.move_to(self._local_ip or '0.0.0.0')
                 await self._move_preview_servers(self._local_ip or '0.0.0.0')
+                self._previews.rejoin()
 
     def has_completed_devices(self) -> bool:
         '''Return True if at least one registered device has completed configuration.'''
@@ -824,6 +827,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
         self._osd.drop()
+        self._previews.close()
         await self._logos.stop()
         for unit in list(self._osd.previews):
             if ((p := self._osd.drop_preview(unit)) is not None) and (p.server is not None):
@@ -2142,7 +2146,10 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         MxrCallbacks.on_auth().'''
         if (self._auth_engine is None):
             return
+        from ..auth.engine import Changed
         for event in self._auth_engine.take_events():
+            if isinstance(event, Changed):
+                self._previews.keys_changed()
             self.callbacks.on_auth(_public_event(event))
 
     @override
@@ -2446,6 +2453,25 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
             return
         if ((p := self._osd.drop_preview(reported.unit, reported.report.seq)) is not None) and (p.server is not None):
             p.server.close()
+
+    async def open_oneip_preview(self, device:DeviceBase,
+                                 on_frame:Callable[[OneIPPreviewFrame], None]|None=None) -> OneIPPreview|None:
+        '''Receive device's live preview as whole JPEG pictures until the
+        OneIPPreview returned is closed; on_frame, when given, is called on the
+        event loop with each. Every open preview of a unit shares one socket,
+        joined to the group the unit reports on this client's local_ip, and
+        follows the unit to another group. An encrypted preview is decrypted
+        under the mesh key this client holds (Remote(auth=...)).
+
+        None for a device that is not OneIP, and with proxy: the controller
+        relays no media.'''
+        if (self._proxy is not None):
+            _LOGGER.warning(f"not receiving the live preview of {device}: previews do not pass a controller's driver proxy")
+            return None
+        if not device.is_oneip:
+            _LOGGER.warning(f"not receiving the live preview of {device}: not a OneIP device")
+            return None
+        return await self._previews.open(device, on_frame)
 
     async def _move_preview_servers(self, host:str) -> None:
         '''Have each preview's image server listen on host. One that cannot is
