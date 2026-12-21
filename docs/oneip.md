@@ -444,7 +444,7 @@ group, or none, and rejoins when `update_config()` moves `local_ip`.
 | `PENDING` | joined, but the device has not reported its privacy since it may have restarted, and its packets carry an encrypted preview's counter |
 | `WAITING` | joined and readable, but no whole picture yet |
 | `RECEIVING` | a whole picture came since the group was joined |
-| `UNDECRYPTABLE` | encrypted, and `preview.undecryptable_reason` says why: no frame authentication, or no mesh key held matches |
+| `UNDECRYPTABLE` | encrypted, and `preview.undecryptable_reason` says why: no frame authentication, or no mesh key held matches; behind a driver proxy, the controller gives no key |
 | `CLOSED` | closed |
 
 Opening the preview of a device that has not reported its privacy asks for the
@@ -459,10 +459,23 @@ keys held change. `preview.joined_at` and `preview.last_datagram` show a group
 joined with nothing arriving, which is the switch: IGMP snooping without a
 querier or a router port, or fast leave.
 
-The preview does not pass a controller's driver proxy, and
-`open_oneip_preview()` refuses with `proxy`. On Windows, where no socket binds
-to a group's address, whether two previews open at once keep apart is not
-established.
+Behind a controller's driver proxy (`Remote(proxy=...)`), the controller hands
+out the key instead: no frame authentication is needed.
+- While a preview is open, the client asks for it every 5 s (PREVIEW_OPEN),
+  and at once when the device reports another key or group.
+- The controller answers with the stream's key, and either relays the
+  device's packets to a port of the client's or names the group to join.
+- Until the controller answers, or while it holds no key yet, the preview is
+  `PENDING`.
+- `undecryptable_reason` is `PROXY_NO_ANSWER` for a controller that answered
+  nothing within 2 s, as one that predates it does, and `PROXY_REFUSED`,
+  `PROXY_FULL` or `PROXY_UNKNOWN_UNIT` for its refusals.
+
+The key a controller hands out decrypts whatever the device sends under the
+same key generator and version, which need not be the preview alone.
+
+On Windows, where no socket binds to a group's address, whether two previews
+open at once keep apart is not established.
 
 ### VLAN
 

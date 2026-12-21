@@ -330,6 +330,14 @@ What an output plays from a session description, and how it is timed.
 
 .. autodata:: mx_remote.remote.Preview.NO_KEY
 
+.. autodata:: mx_remote.remote.Preview.PROXY_NO_ANSWER
+
+.. autodata:: mx_remote.remote.Preview.PROXY_REFUSED
+
+.. autodata:: mx_remote.remote.Preview.PROXY_FULL
+
+.. autodata:: mx_remote.remote.Preview.PROXY_UNKNOWN_UNIT
+
 .. autoclass:: mx_remote.proto.RtpJpeg.RtpJpegAssembler
    :members:
 
@@ -574,7 +582,13 @@ See [Behind a OneIP controller](configuration.md#behind-a-oneip-controller).
 .. autofunction:: mx_remote.proxy_fingerprint
 
 .. autoclass:: mx_remote.remote.Proxy.ProxyLink
-   :members: address, uplink_uid, controller_key, pinned, status, pair_status, pairing, lease, joined, fingerprint, controller_fingerprint, mesh_uid, name, serial, version
+   :members: address, uplink_uid, controller_key, pinned, status, pair_status, pairing, lease, joined, fingerprint, controller_fingerprint, mesh_uid, name, serial, version, preview_open, preview_close
+
+.. autoclass:: mx_remote.proto.FrameProxy.ProxyPreviewKey
+   :members:
+
+.. autoclass:: mx_remote.proto.Constants.ProxyPreviewStatus
+   :members:
 
 .. autoclass:: mx_remote.proto.Constants.ProxyPairStatus
    :members:

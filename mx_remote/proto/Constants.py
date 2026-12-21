@@ -58,6 +58,10 @@ PROXY_VERSION = 2
 """The version byte of PROXY ANNOUNCE, JOIN, INFO and PAIR_REQUEST this library
 speaks."""
 
+PROXY_PREVIEW_VERSION = 3
+"""The version byte of PROXY PREVIEW_OPEN, PREVIEW_KEY and PREVIEW_CLOSE. A
+controller of PROXY_VERSION alone drops them unread, and joins all the same."""
+
 PROXY_ANNOUNCE_WINDOW = 30
 """How long a device stays a proxy controller after its last PROXY ANNOUNCE, in
 seconds: three of the 10 s periods it announces at."""
@@ -569,6 +573,29 @@ class ProxySubOp(IntEnum):
 	PAIR_STATUS  = 9
 	'''The controller's answer to every PAIR_REQUEST, as ProxyPairStatus
 	numbers it; plain.'''
+	PREVIEW_OPEN  = 10
+	'''A driver asks for a unit's live preview; sent inside DATA only.'''
+	PREVIEW_KEY   = 11
+	'''The controller's answer to every PREVIEW_OPEN; sent inside DATA only.'''
+	PREVIEW_CLOSE = 12
+	'''A driver no longer watches a unit's live preview; sent inside DATA
+	only, and not answered.'''
+
+class ProxyPreviewStatus(IntEnum):
+	'''What a controller answers in PROXY PREVIEW_KEY.'''
+	ENCRYPTED    = 0
+	'''The unit encrypts its preview; the stream key follows.'''
+	CLEAR        = 1
+	'''The unit sends its preview in the clear.'''
+	UNKNOWN_UNIT = 2
+	'''No OneIP unit of the controller's mesh has this uid.'''
+	NO_KEY       = 3
+	'''The unit has not reported its preview, or names a key the controller
+	holds none for.'''
+	REFUSED      = 4
+	'''The controller gives drivers no previews.'''
+	FULL         = 5
+	'''The controller relays as many previews as it can already.'''
 
 class ProxyStatus(IntEnum):
 	'''How a join to a controller's driver proxy stands. 0 to 7 are what the

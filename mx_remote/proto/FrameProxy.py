@@ -13,8 +13,9 @@ is on, ANNOUNCE under that uid every 10 s. A client pairs once, which the user
 approves on the controller, then joins with the pairing key, after which every
 frame between the two goes sealed in DATA.
 
-The layout is driver-proxy.md's, version 2, which a dedicated controller and a
-OneIP mesh controller both run: units drop the opcode unread. After the sub-op
+The layout is driver-proxy.md's, version 2, and version 3 for the three
+PREVIEW sub-ops, which a dedicated controller and a OneIP mesh controller both
+run: units drop the opcode unread. After the sub-op
 byte, every integer is big endian, unlike the rest of mx_remote.
 
     ANNOUNCE      0, version, Pc[32]
@@ -28,14 +29,23 @@ byte, every integer is big endian, unlike the rest of mx_remote.
     PAIR_REQUEST  8, version, Pd[32], then name, application, version and
                   host, each a u8 byte count and Latin-1
     PAIR_STATUS   9, status; status 0 adds Pc[32], proof[32]
+    PREVIEW_OPEN  10, version, unit uid[16], port u16  (inside DATA only)
+    PREVIEW_KEY   11, version, unit uid[16], status, relayed, group[4],
+                  group port u16; status 0 adds key id[8], key generator[16],
+                  key version u32, IV[8], full id, stream key[16]
+                                                 (inside DATA only)
+    PREVIEW_CLOSE 12, version, unit uid[16]      (inside DATA only)
 '''
 
 from __future__ import annotations
+from dataclasses import dataclass
 from functools import cached_property
+import socket
 import struct
 from .FrameBase import FrameBase
 from .Text import printable_latin1
-from .Constants import PROXY_OPCODE, PROXY_VERSION, MXR_OPCODE_VERSIONS, ProxySubOp, decode_enum
+from .Constants import (PROXY_OPCODE, PROXY_PREVIEW_VERSION, PROXY_VERSION, MXR_OPCODE_VERSIONS, ProxyPreviewStatus,
+						ProxySubOp, decode_enum)
 from ..Uid import MxrDeviceUid
 
 NONCE_SIZE = 16
@@ -91,6 +101,71 @@ def pair_request_payload(driver_public:bytes, name:str, application:str, version
 
 def pair_status_payload(status:int, controller_public:bytes=b'', proof:bytes=b'') -> bytes:
 	return bytes([ProxySubOp.PAIR_STATUS, status]) + controller_public + proof
+
+def preview_open_payload(unit:bytes, port:int) -> bytes:
+	'''PREVIEW_OPEN for unit's preview, relayed to port, or the key alone with
+	port 0.'''
+	return bytes([ProxySubOp.PREVIEW_OPEN, PROXY_PREVIEW_VERSION]) + bytes(unit) + struct.pack('>H', port)
+
+def preview_close_payload(unit:bytes) -> bytes:
+	return bytes([ProxySubOp.PREVIEW_CLOSE, PROXY_PREVIEW_VERSION]) + bytes(unit)
+
+PREVIEW_KEY_SIZE = 26
+'''PREVIEW_KEY up to and including the group port: what every status carries.'''
+PREVIEW_STREAM_SIZE = 53
+'''What follows in PREVIEW_KEY with ENCRYPTED: key id 8, key generator 16, key
+version 4, IV 8, full id 1, stream key 16.'''
+
+@dataclass(frozen=True)
+class ProxyPreviewKey:
+	'''A controller's PREVIEW_KEY: how a unit's live preview reaches a driver,
+	and its key.'''
+	unit: MxrDeviceUid
+	status: ProxyPreviewStatus
+	relayed: bool
+	'''The controller sends the unit's packets on to the port PREVIEW_OPEN
+	named, unchanged and from its uplink address; else the driver joins group
+	itself.'''
+	group: str
+	'''0.0.0.0 while the unit sends its preview to no group.'''
+	group_port: int
+	key_id: bytes = b''
+	key_generator: bytes = b''
+	key_version: int = 0
+	iv: bytes = b''
+	full_id: int = 0
+	stream_key: bytes = b''
+	'''AES-CMAC(content key, 0xAB || key generator || key version), with
+	ENCRYPTED; empty otherwise. It decrypts whatever the unit sends under that
+	key generator and version, which need not be the preview alone.'''
+
+	@staticmethod
+	def parse(p:bytes) -> 'ProxyPreviewKey|None':
+		'''The PREVIEW_KEY payload p, None when it is not one this library
+		reads: another version, an unknown status, or cut short.'''
+		if (len(p) < PREVIEW_KEY_SIZE) or (p[0] != ProxySubOp.PREVIEW_KEY) or (p[1] != PROXY_PREVIEW_VERSION) \
+				or (p[18] not in ProxyPreviewStatus._value2member_map_):
+			return None
+		status = ProxyPreviewStatus(p[18])
+		head = ProxyPreviewKey(MxrDeviceUid(bytes(p[2:18])), status, bool(p[19]), socket.inet_ntoa(bytes(p[20:24])),
+							   struct.unpack_from('>H', p, 24)[0])
+		if (status != ProxyPreviewStatus.ENCRYPTED):
+			return head
+		if (len(p) < (PREVIEW_KEY_SIZE + PREVIEW_STREAM_SIZE)):
+			return None
+		s = bytes(p[PREVIEW_KEY_SIZE:PREVIEW_KEY_SIZE + PREVIEW_STREAM_SIZE])
+		return ProxyPreviewKey(head.unit, status, head.relayed, head.group, head.group_port, key_id=s[0:8],
+							   key_generator=s[8:24], key_version=struct.unpack_from('>I', s, 24)[0], iv=s[28:36],
+							   full_id=s[36], stream_key=s[37:53])
+
+	def payload(self) -> bytes:
+		'''As the controller sends it.'''
+		p = bytes([ProxySubOp.PREVIEW_KEY, PROXY_PREVIEW_VERSION]) + self.unit.byte_value \
+			+ bytes([self.status, int(self.relayed)]) + socket.inet_aton(self.group) + struct.pack('>H', self.group_port)
+		if (self.status == ProxyPreviewStatus.ENCRYPTED):
+			p += self.key_id + self.key_generator + struct.pack('>I', self.key_version) + self.iv \
+				+ bytes([self.full_id]) + self.stream_key
+		return p
 
 class FrameProxy(FrameBase):
 	'''A PROXY frame. Only ANNOUNCE is processed as a mesh frame; a client

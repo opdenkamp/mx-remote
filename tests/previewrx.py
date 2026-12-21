@@ -74,7 +74,8 @@ async def main():
 
     joined = []          # (group, local_ip, port) of every socket opened
     sockets = []
-    def open_socket(group, local_ip):
+    def open_socket(group, local_ip, port=mx_remote.proto.Constants.ONEIP_PREVIEW_PORT):
+        assert port == mx_remote.proto.Constants.ONEIP_PREVIEW_PORT, port
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.bind(('127.0.0.1', 0))
         s.setblocking(False)
@@ -338,12 +339,7 @@ async def main():
     await mx.close()
     assert c.state == St.CLOSED
     tx.close()
-
-    # A driver proxy client relays no media.
-    keys = mx_remote.ProxyKeyPair.generate()
-    px = mx_remote.Remote(open_connection=False, proxy=mx_remote.ProxyConfig(controller='192.0.2.1', uplink_uid=MxrDeviceUid(uid(0x30)), key_pair=keys, name='hass'))
-    assert await px.open_oneip_preview(dev) is None, 'a preview through the driver proxy'
-    print('remote      : closed with Remote.close(); refused with a driver proxy')
+    print('remote      : closed with Remote.close()')
 
 asyncio.run(main())
 

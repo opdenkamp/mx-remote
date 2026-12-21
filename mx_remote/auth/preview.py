@@ -33,6 +33,12 @@ counter.'''
 JPEG_HEADER_LEN = 8
 '''Width of the RFC 2435 JPEG header, which goes in the clear.'''
 
+def stream_key(content_key:bytes, key_generator:bytes, key_version:int) -> bytes:
+    '''AES-CMAC(content key, 0xAB || key generator || key version as u32 BE).'''
+    mac = CMAC(algorithms.AES(bytes(content_key)))
+    mac.update(bytes([STREAM_KEY_TAG]) + bytes(key_generator) + struct.pack('>I', key_version))
+    return mac.finalize()
+
 class PreviewCipher:
     '''Decrypts one OneIP unit's live preview, holding only that stream's key.
 
@@ -41,11 +47,20 @@ class PreviewCipher:
     changes.'''
 
     def __init__(self, content_key:bytes, stream:OneIPPrivacyStream) -> None:
-        mac = CMAC(algorithms.AES(bytes(content_key)))
-        mac.update(bytes([STREAM_KEY_TAG]) + bytes(stream.key_generator) + struct.pack('>I', stream.key_version))
-        self._cipher = Cipher(algorithms.AES(mac.finalize()), modes.ECB())
-        self._iv = bytes(stream.iv)
-        self._full_id = stream.full_id
+        self._start(stream_key(content_key, stream.key_generator, stream.key_version), stream.iv, stream.full_id)
+
+    @classmethod
+    def from_stream_key(cls, key:bytes, iv:bytes, full_id:int) -> 'PreviewCipher':
+        '''The cipher of a stream whose stream key is given, as a controller's
+        driver proxy hands it out.'''
+        cipher = cls.__new__(cls)
+        cipher._start(key, iv, full_id)
+        return cipher
+
+    def _start(self, key:bytes, iv:bytes, full_id:int) -> None:
+        self._cipher = Cipher(algorithms.AES(bytes(key)), modes.ECB())
+        self._iv = bytes(iv)
+        self._full_id = full_id
 
     @property
     def full_id(self) -> int:

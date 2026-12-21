@@ -53,8 +53,9 @@ from ..proto.Constants import (PROXY_OPCODE, PROXY_PORT, PROXY_VERSION, Endpoint
                                ProxySubOp)
 from ..proto.Text import wire_text
 from ..proto.FrameProxy import (COUNTER_SIZE, HEADER_SIZE, NONCE_SIZE, PAIR_FIELD_LIMITS, PROOF_SIZE,
-                                PUBLIC_KEY_SIZE, TAG_SIZE, join_payload, leave_payload, pair_request_payload,
-                                pair_text_error, proof_payload, proxy_frame)
+                                PUBLIC_KEY_SIZE, TAG_SIZE, ProxyPreviewKey, join_payload, leave_payload,
+                                pair_request_payload, pair_text_error, preview_close_payload, preview_open_payload,
+                                proof_payload, proxy_frame)
 from ..Uid import MxrDeviceUid
 
 try:
@@ -358,13 +359,15 @@ class ProxyLink:
     and returns the bytes written. deliver(frame, address) hands on a mesh
     frame the controller relayed. report(status, lease) tells how the join
     stands, paired(status) how pairing does, and joined() follows every join.
+    previewed(key) hands on every PREVIEW_KEY.
 
     It joins first. A controller holding no pairing for it answers
     NOT_PAIRED, and it then pairs, then joins.'''
 
     def __init__(self, config:ProxyConfig, own_uid:bytes, send:Callable[[bytes, str], int],
                  deliver:Callable[[bytes, str], None], report:Callable[[ProxyStatus, int|None], None],
-                 joined:Callable[[], None], paired:Callable[[ProxyPairStatus], None]|None=None) -> None:
+                 joined:Callable[[], None], paired:Callable[[ProxyPairStatus], None]|None=None,
+                 previewed:Callable[[ProxyPreviewKey], None]|None=None) -> None:
         self.uplink_uid:MxrDeviceUid = config.uplink_uid  # type: ignore[assignment]
         self._uc = self.uplink_uid.byte_value
         self._ud = bytes(own_uid)
@@ -381,6 +384,7 @@ class ProxyLink:
         self._deliver = deliver
         self._report = report
         self._paired = paired or (lambda status: None)
+        self._previewed = previewed or (lambda key: None)
         self._joined = joined
         self.address = config.controller
         '''The controller's uplink address, which every frame goes to.'''
@@ -461,6 +465,17 @@ class ProxyLink:
         s.sent += 1
         datagram = seal(s.d2c, self._ud, s.sent, inner)
         return len(inner) if (self._send(datagram, s.address) == len(datagram)) else 0
+
+    def preview_open(self, unit:MxrDeviceUid|bytes, port:int) -> bool:
+        '''Ask for unit's live preview (PREVIEW_OPEN): relayed to port on this
+        client, or the key alone with port 0. The controller answers with
+        PREVIEW_KEY, and relays until 15 s after the last ask. False when it
+        did not go.'''
+        return self.transmit(proxy_frame(self._ud, preview_open_payload(MxrDeviceUid(unit).byte_value, port))) > 0
+
+    def preview_close(self, unit:MxrDeviceUid|bytes) -> bool:
+        '''Stop the relay of unit's live preview at once (PREVIEW_CLOSE).'''
+        return self.transmit(proxy_frame(self._ud, preview_close_payload(MxrDeviceUid(unit).byte_value))) > 0
 
     def leave(self) -> None:
         '''End the session, telling the controller, and stop pairing.'''
@@ -703,12 +718,15 @@ class ProxyLink:
         if (parsed[1] != PROXY_OPCODE):
             self._deliver(inner, address)
             return
-        # PROXY inside DATA: INFO and LEAVE from the controller, nothing else.
+        # PROXY inside DATA: INFO, PREVIEW_KEY and LEAVE from the controller,
+        # nothing else.
         if (parsed[0] != self.uplink_uid) or (len(parsed[2]) < 1):
             return
         p = parsed[2]
         if (p[0] == ProxySubOp.INFO) and (len(p) >= 2 + 16) and (p[1] == PROXY_VERSION):
             self.mesh_uid = MxrDeviceUid(p[2:18])
+        elif (p[0] == ProxySubOp.PREVIEW_KEY) and ((key := ProxyPreviewKey.parse(p)) is not None):
+            self._previewed(key)
         elif (p[0] == ProxySubOp.LEAVE):
             self._end(ProxyStatus.LEFT, now)
 
@@ -877,7 +895,7 @@ class ProxyConnection:
         assert (uid is not None)
         self.link = ProxyLink(self._config, bytes(uid), self._send, self._deliver,
                               self._callbacks.on_proxy_status, self._callbacks.on_proxy_joined,
-                              self._callbacks.on_proxy_pair_status)
+                              self._callbacks.on_proxy_pair_status, self._callbacks.on_proxy_preview_key)
         self._closed = False
         self.link.tick(self._clock())
         self._callbacks.on_connection_made()
@@ -936,3 +954,4 @@ class ProxyCallbacks:
     def on_proxy_status(self, status:ProxyStatus, lease:int|None) -> None: ...
     def on_proxy_joined(self) -> None: ...
     def on_proxy_pair_status(self, status:ProxyPairStatus) -> None: ...
+    def on_proxy_preview_key(self, key:ProxyPreviewKey) -> None: ...

@@ -68,7 +68,7 @@ from ..proto.FrameV2IPPowerSave import FrameV2IPPowerSave
 from ..proto.FrameV2IPPrivacy import FrameV2IPPrivacy
 from ..proto.FrameV2IPSettingsAll import FrameV2IPSettingsAll
 from ..proto.FrameV2IPOsdSync import FrameV2IPOsdSync, OsdReportFrom
-from ..proto.FrameProxy import FrameProxy
+from ..proto.FrameProxy import FrameProxy, ProxyPreviewKey
 from .OsdSync import LogoServer, OsdSender, OSD_SYNC_ASK_WINDOW, PASS_GAP, osd_content_refusal, slots_of
 from ..proto.Constants import (ONEIP_DEVICE_SETTINGS_REPORTED_ONLY, ONEIP_DSCP_MAX, ONEIP_IR_PROFILE_MAX, ONEIP_PTP_DOMAIN_MAX, ONEIP_SINK_ROTATION_MAX,
                                OneIPPowerSaveLevel, OneIPPtpMode,
@@ -437,10 +437,16 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         return isinstance(conn, ProxyConnection) and conn.pair()
 
     def on_proxy_joined(self) -> None:
-        '''Called by the proxy connection after every join: announce, and ask
-        the mesh behind the controller for its state.'''
+        '''Called by the proxy connection after every join: announce, ask the
+        mesh behind the controller for its state, and ask again for every
+        open live preview.'''
         self.tx_hello()
         self.tx_discover()
+        self._previews.proxy_joined()
+
+    def on_proxy_preview_key(self, key:ProxyPreviewKey) -> None:
+        '''Called by the proxy connection with every PREVIEW_KEY.'''
+        self._previews.proxy_key(key)
 
     @property
     def library_version(self) -> str:
@@ -2463,11 +2469,10 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         follows the unit to another group. An encrypted preview is decrypted
         under the mesh key this client holds (Remote(auth=...)).
 
-        None for a device that is not OneIP, and with proxy: the controller
-        relays no media.'''
-        if (self._proxy is not None):
-            _LOGGER.warning(f"not receiving the live preview of {device}: previews do not pass a controller's driver proxy")
-            return None
+        With proxy, the controller hands out the key instead, and relays the
+        preview to this client or names the group to join.
+
+        None for a device that is not OneIP.'''
         if not device.is_oneip:
             _LOGGER.warning(f"not receiving the live preview of {device}: not a OneIP device")
             return None
