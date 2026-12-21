@@ -56,6 +56,13 @@ from this decoder - or it only proves the decoder agrees with itself.
 `tests/wirelayout.py` is the worked example: padding filled with the kind of
 bytes the firmware leaves there.
 
+No test reaches a network: the machine running them may sit on a live mesh.
+`run.py` runs every suite under `tests/loopback.py`, which fails a suite whose
+socket would send off this host, send multicast by any interface but loopback,
+or join a group on one. A check that only a real interface can prove runs only
+with `MXR_TEST_LIVE_NET=1` and skips otherwise; `tests/endpoints.py` is the
+worked example.
+
 Two things a test of a *command* must do, both of which look like coverage
 when they are missing:
 

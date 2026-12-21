@@ -857,18 +857,20 @@ async def another_address():
         return mx.conn
     first = client('127.0.0.1')
     await first.start_srv()
-    second = client(None)
+    second = client('127.0.0.3')
     try:
         await second.start_srv()
         raise AssertionError('a second local address on the proxy port was taken')
     except OSError as e:
         assert 'one local address' in str(e), e
     first.close()
-    third = client(None)
-    await third.start_srv()
-    third.close()
-    # A bind that failed leaves nothing behind.
+    # Closed, the socket takes another address.
     from mx_remote.remote.Proxy import _ProxySocket
+    owner = object()
+    third = await _ProxySocket.acquire(owner, ('127.0.0.3', 18813))
+    assert third.transport.get_extra_info('sockname') == ('127.0.0.3', 18813), third.transport.get_extra_info('sockname')
+    third.release(owner)
+    # A bind that failed leaves nothing behind.
     try:
         await _ProxySocket.acquire(object(), ('192.0.2.1', 18813))
         raise AssertionError('bound an address no interface holds')

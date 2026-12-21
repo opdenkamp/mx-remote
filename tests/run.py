@@ -11,6 +11,9 @@
 
 Each suite is a standalone script with no test framework behind it, so it can
 also be run on its own. A suite prints what it decoded and ends with ALL OK.
+
+Run from here, a suite's sockets are kept off every network (tests/loopback.py):
+a suite that would reach one fails.
 '''
 
 import os
@@ -18,6 +21,7 @@ import subprocess
 import sys
 
 SUITES = [
+    'offnet',       # a suite run from here cannot reach a network
     'smoke',        # constants, protocol version, opcode table
     'proto_stamp',  # header protocol version stamped per opcode
     'e2e',          # hello, paged bay config and links, signal status
@@ -89,6 +93,16 @@ SUITES = [
     'deprecated',   # the V2IP names 5.11.0 exported still resolve, with a warning
 ]
 
+_GUARDED = '''
+import os, runpy, sys
+sys.argv = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(sys.argv[0]))
+import loopback
+loopback.install()
+runpy.run_path(sys.argv[0], run_name='__main__')
+'''
+'''Runs the suite named by the first argument with loopback.install() in force.'''
+
 def main() -> int:
     here = os.path.dirname(os.path.abspath(__file__))
     wanted = sys.argv[1:] or SUITES
@@ -98,7 +112,7 @@ def main() -> int:
             return 2
         # -B: a suite that imports a stale .pyc reports on code that is no
         # longer in the tree, and reports it as a pass.
-        r = subprocess.run([sys.executable, '-B', os.path.join(here, name + '.py')],
+        r = subprocess.run([sys.executable, '-B', '-c', _GUARDED, os.path.join(here, name + '.py')],
                            capture_output=True, text=True)
         ok = (r.returncode == 0) and ('ALL OK' in r.stdout)
         print(f'{name:<12} {"ok" if ok else "FAILED"}')

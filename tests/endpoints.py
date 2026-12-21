@@ -389,6 +389,15 @@ for invites in (DeviceFeature.MANAGER, DeviceFeature.MESH_MASTER, DeviceFeature.
 absent = Announcer('mxr-absent0')
 assert absent.announce(b'ping', [('224.8.8.8', 8812)]) == 0 and absent._bound is None
 
+# The checks from here to the pinned announcer send multicast on this host's
+# own interface, the only proof of which interface a frame leaves by. They run
+# only when loopback.LIVE asks for them, since that interface may be on a
+# live mesh.
+import loopback
+LIVE = loopback.live() and mx_remote.Interface.mxr_valid_addresses()
+if not LIVE:
+    print(f'live      : skipped, set {loopback.LIVE}=1 to send on a real interface')
+
 # Live: the announced interface is the one the endpoint is on too, so one
 # listener hears both, told apart by the port they come from.
 import netifaces
@@ -432,7 +441,7 @@ async def announced(later):
         await mx.close()
     return seen
 
-if mx_remote.Interface.mxr_valid_addresses():
+if LIVE:
     for later in (False, True):
         seen = asyncio.run(announced(later))
         if (0x00, True) not in seen:
@@ -452,7 +461,7 @@ if mx_remote.Interface.mxr_valid_addresses():
         print('announce  : the hello alone on an interface only announced on, from the start or named later')
 
 # A socket bound to an address the interface no longer holds is rebound.
-if mx_remote.Interface.mxr_valid_addresses():
+if LIVE:
     local = mx_remote.Interface.mxr_valid_addresses()[0]
     moved = Announcer(interface_holding(local))
     stale = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -484,13 +493,13 @@ def plain_send():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.sendto(b'pinned', PINNED)
     s.close()
-elsewhere = [a for a in mx_remote.Interface.mxr_valid_addresses() if not reaches(a, plain_send)]
+elsewhere = [a for a in mx_remote.Interface.mxr_valid_addresses() if not reaches(a, plain_send)] if LIVE else []
 if elsewhere:
     pinned = Announcer(interface_holding(elsewhere[0]))
     assert reaches(elsewhere[0], lambda: pinned.announce(b'pinned', [PINNED])), f'not sent by {pinned.interface}'
     pinned.close()
     print('pinned    : an announcer sends by its own interface, rebinding when its address moves')
-else:
+elif LIVE:
     print('pinned    : skipped, multicast reaches every interface unpinned')
 
 # --- the broadcast option is accepted, ignored and deprecated

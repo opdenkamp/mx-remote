@@ -124,7 +124,7 @@ def main() -> int:
             return process
         cls.process = wrap(cls, original)
 
-    skip = {'run', 'handlers'}
+    skip = {'run', 'handlers', 'loopback'}
     suites = [f[:-3] for f in sorted(os.listdir(here))
               if f.endswith('.py') and f[:-3] not in skip]
     for name in suites:
