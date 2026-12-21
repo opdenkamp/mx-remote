@@ -47,10 +47,14 @@ Two things they pin that code review does not catch:
   coverage. A handler nothing calls is invisible to every other check here,
   since they all measure tests that run.
 
-`tests/capture.py` holds real frames off a live mesh, with the device uids
-replaced. Its expected values come from firmware behaviour rather than from this
-decoder, which is the property a synthetic fixture cannot have — assert against
-something external, or a fixture only proves the decoder agrees with itself.
+Every fixture is synthetic: no real keys, no captured packets (identifiers
+replaced or not) and no video pictures go into this repository. A capture off a
+live mesh is a local check only. Build a fixture from the firmware's documented
+layout, with values chosen so a wrong layout reads differently, and take its
+expected values from the firmware or a reference such as libjpeg rather than
+from this decoder - or it only proves the decoder agrees with itself.
+`tests/wirelayout.py` is the worked example: padding filled with the kind of
+bytes the firmware leaves there.
 
 Two things a test of a *command* must do, both of which look like coverage
 when they are missing:

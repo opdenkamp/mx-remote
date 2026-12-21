@@ -28,7 +28,7 @@ SUITES = [
     'rcsettings',   # RC settings, including bitfield packing
     'unknowns',     # unknown enum values must not raise
     'stats',        # V2IP stats block boundaries
-    'capture',      # real frames off a live mesh
+    'wirelayout',   # frames a widened or shifted field reads differently
     'sources',      # stream source validity
     'structs',      # alignment padding, u16 bays, packed records
     'roundtrip',    # our builders replayed through our decoders
