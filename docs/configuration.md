@@ -178,8 +178,8 @@ Behind a controller:
 
 - every unit's `Device.address` is the controller's address; a unit's own is in
   its unit status (`UnitStatus`);
-- overlay syncs and previews are refused, since units fetch a sync's images
-  from its sender over HTTP; overlay messages pass;
+- overlay syncs are refused, since units fetch a sync's images from its sender
+  over HTTP; overlay messages and live previews pass;
 - `Device.get_api()` and `Device.get_log()` are refused: the controller
   forwards no HTTP;
 - the controller relays only what a driver may send, and drops mesh operations,
