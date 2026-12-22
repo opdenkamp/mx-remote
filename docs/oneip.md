@@ -734,6 +734,29 @@ the key. `auth_preview_cipher` returns None until the unit has reported its
 preview, for a preview sent in the clear, and when neither the current nor the
 next mesh key held matches the one the unit names.
 
+#### Other streams
+
+An application that receives or sends OneIP streams itself gets their keys
+from the mesh key it holds; the library encrypts and decrypts nothing but the
+live preview.
+
+```python
+key = mx.auth_stream_key(device.oneip_privacy.video)    # a StreamKey, or None
+own = mx.auth_own_stream_key(key_generator, key_version)  # for a stream it sends
+```
+
+- `auth_stream_key()` takes an entry of a unit's privacy report and answers as
+  `auth_preview_cipher` does: None for a stream in the clear, and when no held
+  mesh key matches the one it names.
+- `auth_own_stream_key()` derives under the current mesh key, None while none
+  is held; its `key_id` is the one to report for the stream. Pick a random key
+  generator at every start and an IV of its own for every stream under one
+  key, new whenever its counter restarts. After a rekey (`AuthEvent` Changed),
+  ask again: where the key id differs, step the key version and send under the
+  new key.
+- Streams under the same key generator and version share one key; only the IV
+  tells them apart. A `StreamKey` keeps the key out of its repr.
+
 ### Every device at once
 
 One broadcast changes settings on every OneIP device of the mesh. Each device

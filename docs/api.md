@@ -683,6 +683,9 @@ and a sealed one is dropped.
 .. autoclass:: mx_remote.auth.preview.PreviewCipher
    :members:
 
+.. autoclass:: mx_remote.auth.preview.StreamKey
+   :members:
+
 .. autoclass:: mx_remote.auth.claim.PairFlags
    :members:
 

@@ -20,10 +20,11 @@ from typing import TYPE_CHECKING
 from ..Uid import MxrDeviceUid
 
 if TYPE_CHECKING:
+    from .. import Interface
     from ..auth.claim import ClaimCode, PairFlags, PairKey, PairingCode, PasswordSalt
     from ..auth.engine import CarryFrame, Engine, KeysLostMark, MoveGrant, Outbound
     from ..auth.login import MeshLogin
-    from ..auth.preview import PreviewCipher
+    from ..auth.preview import PreviewCipher, StreamKey
     from ..Interface import DeviceBase
     from ..auth.store import AuthMode, AuthStore
 
@@ -410,17 +411,54 @@ class RemoteAuth:
         encrypts under, so during a rekey either the current or the next epoch
         may match. None until the unit has reported its preview, for a preview
         sent in the clear, and when no held mesh key matches.'''
-        from ..auth.crypto import content_key, content_key_id
         from ..auth.preview import PreviewCipher
-        engine = self._engine()
+        self._engine()
         device = self.get_by_uid(MxrDeviceUid(unit))
         privacy = device.oneip_privacy if (device is not None) else None
-        if (privacy is None) or ((stream := privacy.preview) is None) or not stream.on:
+        if (privacy is None) or ((stream := privacy.preview) is None) \
+                or ((key := self.auth_stream_key(stream)) is None):
+            return None
+        return PreviewCipher.from_stream_key(key.key, stream.iv, stream.full_id)
+
+    def auth_stream_key(self, stream:Interface.OneIPPrivacyStream) -> 'StreamKey|None':
+        '''The key that decrypts stream, an entry of a unit's privacy report,
+        under whichever mesh key this client holds that the entry names.
+
+        The entry names its mesh key by content key id, so during a rekey
+        either the current or the next epoch may match. None for a stream sent
+        in the clear, and when no held mesh key matches.'''
+        from ..auth.crypto import content_key, content_key_id
+        from ..auth.preview import StreamKey, stream_key
+        engine = self._engine()
+        if not stream.on:
             return None
         for epoch in (engine.rec.current, engine.rec.next):
-            if (epoch is not None) and (content_key_id(epoch.key) == stream.key_id):
-                return PreviewCipher(content_key(epoch.key), stream)
+            if (epoch is not None) and ((key_id := content_key_id(epoch.key)) == bytes(stream.key_id)):
+                return StreamKey(key_id, stream_key(content_key(epoch.key), stream.key_generator, stream.key_version))
         return None
+
+    def auth_own_stream_key(self, key_generator:bytes, key_version:int) -> 'StreamKey|None':
+        '''The key for a stream this client sends itself, under the current
+        mesh key, with the key id its privacy report names. None while no mesh
+        key is held.
+
+        The sender picks a random key generator at every start, and an IV of
+        its own for every stream under one key, new whenever its counter
+        restarts: one key, IV and counter twice give the contents away. A
+        rekey changes the key id: on AuthEvent Changed ask again, and where the
+        key id differs, step key_version and send under the new key.
+        ValueError for a key generator that is not 16 bytes, or a key version
+        that is not a u32.'''
+        from ..auth.crypto import content_key, content_key_id
+        from ..auth.preview import StreamKey, stream_key
+        engine = self._engine()
+        if (len(key_generator) != 16):
+            raise ValueError(f"a key generator is 16 bytes, not {len(key_generator)}")
+        if not (0 <= key_version <= 0xFFFFFFFF):
+            raise ValueError(f"a key version is a u32, not {key_version}")
+        if ((epoch := engine.rec.current) is None):
+            return None
+        return StreamKey(content_key_id(epoch.key), stream_key(content_key(epoch.key), key_generator, key_version))
 
     def auth_send_pair(self, member:MxrDeviceUid) -> bool:
         '''Ask member for its public key (PAIR). A unit that pinned nothing

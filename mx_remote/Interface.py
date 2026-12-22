@@ -2811,7 +2811,8 @@ class OneIPPrivacyStream:
     A receiver needs these to decrypt the stream. The key itself never travels:
     every unit of a mesh holds the same one. With frame authentication,
     Remote.auth_preview_cipher() decrypts a unit's live preview under the mesh
-    key this client holds; nothing else is decrypted here.
+    key this client holds, and Remote.auth_stream_key() gives any stream's key
+    to an application that decrypts it itself.
     """
     group: str = '0.0.0.0'
     """The stream's destination address."""

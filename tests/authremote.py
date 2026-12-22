@@ -1001,4 +1001,50 @@ def a_preview_decrypts_under_the_mesh_key_it_names():
     ctrl.feed(privacy_report(unit.raw, replace(preview, on=False)))
     assert ctrl.remote.auth_preview_cipher(unit.uid) is None, 'a preview in the clear'
 
+@case
+def a_stream_key_is_derived_under_the_mesh_key_it_names():
+    """A reported stream's key comes from the held mesh key its key id names,
+    current or next; a stream this client sends takes the current one."""
+    from dataclasses import replace
+    from mx_remote import OneIPPrivacyStream, StreamKey
+    from mx_remote.auth.crypto import content_key, content_key_id
+    from mx_remote.remote.Auth import AuthNotConfigured
+    mesh, other = bytes(range(32)), bytes([0x77]) * 32
+    gen, version = bytes(range(0x10, 0x20)), 0x01020304
+    assert content_key(mesh) == bytes.fromhex('190ecb24055b159a6db989ab8f411770')
+    assert content_key_id(mesh) == bytes.fromhex('7b40dda54fa16809')
+    expected = StreamKey(bytes.fromhex('7b40dda54fa16809'), bytes.fromhex('d76ef40ec94ffc2ca9ed991aad71c1dc'))
+    stream = OneIPPrivacyStream(group='239.1.2.3', port=50000, version=1, on=True, full_id=5, short_id=6,
+                                iv=bytes(8), key_generator=gen, key_id=expected.key_id, key_version=version)
+    ctrl = Unit(10)
+    def hold(current, next=None):
+        ctrl.remote.auth_set_key_controller(KeyControllerState((2, current), AuthMode.SIGNING, [],
+                                                               next=(3, next) if (next is not None) else None))
+    assert ctrl.remote.auth_own_stream_key(gen, version) is None, 'a key while no mesh key is held'
+    hold(mesh)
+    assert ctrl.remote.auth_stream_key(stream) == expected, 'under the current epoch'
+    assert ctrl.remote.auth_own_stream_key(gen, version) == expected
+    assert repr(expected.key) not in repr(expected), 'the key shows in its repr'
+    hold(other, mesh)
+    assert ctrl.remote.auth_stream_key(stream) == expected, 'under the next epoch'
+    assert ctrl.remote.auth_own_stream_key(gen, version).key_id == content_key_id(other), \
+        'an own stream not under the current epoch'
+    hold(other)
+    assert ctrl.remote.auth_stream_key(stream) is None, 'no held key matches'
+    hold(mesh)
+    assert ctrl.remote.auth_stream_key(replace(stream, on=False)) is None, 'a stream in the clear'
+    for bad in ((gen[:15], version), (gen, -1), (gen, 1 << 32)):
+        try:
+            ctrl.remote.auth_own_stream_key(*bad)
+            raise AssertionError(f'{bad} taken')
+        except ValueError:
+            pass
+    plain = mx_remote.Remote(open_connection=False)
+    for call in (lambda: plain.auth_stream_key(stream), lambda: plain.auth_own_stream_key(gen, version)):
+        try:
+            call()
+            raise AssertionError('a key without frame authentication')
+        except AuthNotConfigured:
+            pass
+
 print(f'ALL OK ({cases} cases)')

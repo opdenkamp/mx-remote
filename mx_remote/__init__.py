@@ -34,7 +34,7 @@ from .proto.RtpJpeg import JpegFrame, RtpJpegAssembler
 from .auth.store import AuthMode, AuthStore, FileAuthStore
 from .auth.claim import ClaimCode, PairFlags, PairingCode, PairingKind, PairKey, PasswordSalt
 from .auth.login import MeshLogin
-from .auth.preview import PreviewCipher
+from .auth.preview import PreviewCipher, StreamKey
 from .Interface import *
 from .const import VERSION
 from .proto.Constants import MXR_PROTOCOL_VERSION, RCKey, RCAction, RCType

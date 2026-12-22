@@ -14,6 +14,7 @@ where the counter is the one the packet's full IV counter header extension
 carries. Every packet decrypts on its own.'''
 
 import struct
+from dataclasses import dataclass, field
 try:
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
     from cryptography.hazmat.primitives.cmac import CMAC
@@ -38,6 +39,17 @@ def stream_key(content_key:bytes, key_generator:bytes, key_version:int) -> bytes
     mac = CMAC(algorithms.AES(bytes(content_key)))
     mac.update(bytes([STREAM_KEY_TAG]) + bytes(key_generator) + struct.pack('>I', key_version))
     return mac.finalize()
+
+@dataclass(frozen=True)
+class StreamKey:
+    '''The key a OneIP stream is encrypted under, and the content key id that
+    names its mesh key in a privacy report.'''
+    key_id: bytes
+    '''The content key id of the mesh key, 8 bytes.'''
+    key: bytes = field(repr=False)
+    '''The stream key, 16 bytes: AES-CMAC(content key, 0xAB || key generator ||
+    key version as u32 BE). Every stream under one key generator and version
+    shares it, and only the IV tells them apart.'''
 
 class PreviewCipher:
     '''Decrypts one OneIP unit's live preview, holding only that stream's key.
