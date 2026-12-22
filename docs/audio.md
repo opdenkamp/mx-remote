@@ -14,6 +14,14 @@ bay.mute_set(mute=True)
 
 - Without `muted`, a volume goes with the mute the bay last reported, or with
   "unchanged" while none is known.
+- On zone 0 of a ProAmp8's Dolby group, a mute goes in a command of its own
+  with the volume left out, after the volume when one is given. On firmware
+  up to 5.1.12 that zone ignores a mute sent together with a volume.
+  Raising its volume unmutes it, so a raise of a muted zone 0 without
+  `muted` is followed by the mute on its own.
+- A ProAmp8 refuses every command to the other zones of its Dolby group and
+  to output 9. `volume_set` and `mute_set` return False there and send
+  nothing; control the group through its zone 0.
 - A sent command shows at once in `bay.volume_status`, and `on_volume_changed`
   reports it. A command that could not be sent returns False and changes
   nothing.

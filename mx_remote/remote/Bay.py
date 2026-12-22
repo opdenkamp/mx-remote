@@ -72,6 +72,14 @@ had before, and the new mute only in a later report. The ask goes out up to a
 second after VOLUME_ASK_DELAY, and the unit's answer reaches its last output 2
 to 4 s after that.'''
 
+def _raise_unmutes(volume:int|None, current:VolumeMuteStatus|None) -> bool:
+    '''Whether sending volume clears current's mute, as a ProAmp8 does when the
+    volume of a muted output goes up: above either channel's level, or a
+    channel's level unknown.'''
+    if (volume is None) or (current is None) or not (current._muted_left or current._muted_right):
+        return False
+    return any((have is None) or (volume > have) for have in (current._volume_left, current._volume_right))
+
 @dataclass
 class _VolumeGuard:
     '''A volume command the bay's reports cannot yet undo.'''
@@ -1394,23 +1402,45 @@ class Bay(BayBase):
         '''Decrease volume by one step.'''
         return self.volume_set(self.volume - 1) if self.volume is not None else False
 
-    def _volume_set(self, volume:int, muted:bool|None=None) -> bool:
+    def _volume_set(self, volume:int|None, muted:bool|None=None) -> bool:
         '''Send volume and muted, and hold them as the bay's once sent, for
         VOLUME_REPORT_GUARD against reports that disagree. With muted None the
-        bay's mute goes as it was last reported, and as "unchanged" (0xFF)
-        only while none is known: an older matrix takes 0xFF as a mute.'''
-        if not self.has_volume_control:
+        bay's mute goes as it was last reported, which keeps it whatever a
+        unit makes of 0xFF, and as "unchanged" (0xFF) only while none is
+        known. With volume None the bay's volume stays, which needs a reported
+        one.
+
+        Where the unit ignores a mute sent with a volume (see _mute_apart),
+        the mute goes with the volume left out, after the volume if one is
+        given: in that order because raising the volume of a muted output
+        unmutes it. There a raise without a mute of its own is followed by
+        the mute last reported, which the raise cleared. Elsewhere a kept
+        volume goes as the one last reported.'''
+        if (not self.has_volume_control) or self._refuses_volume:
             return False
         current = self.volume_status
+        if (volume is None):
+            if (current is None):
+                return False
+            if (muted is None) or not self._mute_apart:
+                volume = current.volume
         stereo = (current is None) or (current._volume_right is not None)
         left = right = muted
         if (muted is None) and (current is not None):
             left, right = current._muted_left, current._muted_right
         command = VolumeMuteStatus(volume_left=volume, volume_right=(volume if stereo else None),
                                    muted_left=left, muted_right=right)
-        pkt = FrameVolumeSet.construct(mxr=self.device.registry, target=self, volume=command)
-        if (pkt is None) or (self.device.registry.transmit(pkt.frame) != len(pkt.frame)):
-            return False
+        parts = [command]
+        if self._mute_apart and ((muted is not None) or _raise_unmutes(volume, current)):
+            parts = [VolumeMuteStatus(volume_left=None, volume_right=None, muted_left=left, muted_right=right)]
+            if (volume is None):
+                command = parts[0]
+            else:
+                parts.insert(0, VolumeMuteStatus(volume_left=command._volume_left, volume_right=command._volume_right))
+        pkts = [FrameVolumeSet.construct(mxr=self.device.registry, target=self, volume=part) for part in parts]
+        for pkt in pkts:
+            if (pkt is None) or (self.device.registry.transmit(pkt.frame) != len(pkt.frame)):
+                return False
         bays:list[Bay] = [self]
         if BayFeaturesMask.DOLBY in self.features and (self.bay == 0):
             for b in range(1, 4):
@@ -1422,6 +1452,37 @@ class Bay(BayBase):
             bay._volume_guard = _VolumeGuard(command.copy(), now + VOLUME_REPORT_GUARD, now + VOLUME_ASK_DELAY)
             bay._apply_volume(command.copy())
         return True
+
+    @property
+    def _refuses_volume(self) -> bool:
+        '''Whether the unit refuses every 0x14 for the bay: on a ProAmp8, an
+        output with the DOLBY bit other than zone 0, which the group follows,
+        unless the amp reported Dolby mode 0; and output 9, which takes no
+        volume in any mode, and a mute without effect.'''
+        if (self.device.name != 'PROAMP8') or not self.is_output:
+            return False
+        if (self.bay == 8):
+            return True
+        settings = self.device.dolby_settings
+        return (BayFeaturesMask.DOLBY in self.features) and (self.bay != 0) \
+            and ((settings is None) or (settings.mode != 0))
+
+    def _refused(self) -> bool:
+        '''Whether a volume or mute for the bay goes nowhere, logged when so.'''
+        if not self._refuses_volume:
+            return False
+        _LOGGER.warning(f"not sending a volume or mute to {self}: the ProAmp8 takes none for it, "
+                        "a Dolby group takes them through its zone 0")
+        return True
+
+    @property
+    def _mute_apart(self) -> bool:
+        '''Whether the unit ignores the mute in a 0x14 that also carries a
+        volume, and takes it only in one that leaves the volume out: zone 0 of
+        a ProAmp8's Dolby group, on firmware up to 5.1.12. Test builds number
+        higher than releases, so the firmware version can't tell which units
+        have it; every ProAmp8 takes either form.'''
+        return (self.device.name == 'PROAMP8') and (BayFeaturesMask.DOLBY in self.features) and (self.bay == 0)
 
     def tick_volume(self, now:float) -> bool:
         '''Run the bay's volume guard: True when its unit is due to be asked
@@ -1446,11 +1507,13 @@ class Bay(BayBase):
         if self.is_oneip_remote:
             owner = self._acted_on('a volume')
             return (owner.volume_set(volume, muted)) if (owner is not None) else False
+        if self._refused():
+            return False
         if self._volume_set(volume=volume, muted=muted):
             return True
 
-        if ((other := self.linked_bay) is not None):
-            return other._volume_set(volume=volume, muted=muted) # pyright: ignore[reportAttributeAccessIssue]
+        if isinstance((other := self.linked_bay), Bay):
+            return other._volume_set(volume=volume, muted=muted)
 
         _LOGGER.warning(f"volume control is not supported by {self.device.serial}")
         return False
@@ -1458,9 +1521,17 @@ class Bay(BayBase):
     @override
     def mute_set(self, mute:bool) -> bool:
         '''Set the mute state on the remote device.'''
-        if (self.volume is None):
+        if self.is_oneip_remote:
+            owner = self._acted_on('a mute')
+            return (owner.mute_set(mute)) if (owner is not None) else False
+        if self._refused():
             return False
-        return self.volume_set(self.volume, mute)
+        if self._volume_set(volume=None, muted=mute):
+            return True
+        if isinstance((other := self.linked_bay), Bay):
+            return other._volume_set(volume=None, muted=mute)
+        _LOGGER.warning(f"volume control is not supported by {self.device.serial}")
+        return False
 
     @override
     async def send_key(self, key:int) -> bool:

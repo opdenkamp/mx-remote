@@ -15,6 +15,7 @@ whatever it says. Outside a guard every report applies at once.
 '''
 
 import os, struct, sys, logging, time
+from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 logging.disable(logging.CRITICAL)
 import mx_remote
@@ -172,7 +173,7 @@ report(15, 30, False)
 assert zone.volume_set(20, muted=True)
 assert commands()[-1][24 + 18:24 + 21] == bytes([20, 20, 3]), 'the mute asked for was not sent'
 tick(clock.now + VOLUME_REPORT_GUARD)
-rx(AMP, 0x02, rec(16, 1, 8, F.AUDIO_AMP_OUT))
+rx(AMP, 0x02, rec(16, 1, 6, F.AUDIO_AMP_OUT))
 fresh = amp.get_by_portnum(16)
 assert fresh.volume_status is None
 assert fresh.volume_set(40)
@@ -182,6 +183,10 @@ assert (fresh.volume, fresh.muted) == (40, True), 'a report of the mute the comm
 report(16, 40, False)
 assert (fresh.volume, fresh.muted) == (40, False), 'a report agreeing with every setting the command set was held back'
 tick(clock.now + VOLUME_REPORT_GUARD)
+rx(AMP, 0x02, rec(18, 1, 5, F.AUDIO_AMP_OUT))
+unknown = amp.get_by_portnum(18)
+sent.clear()
+assert not unknown.mute_set(True) and commands() == [] and unknown.volume_status is None, 'a mute went to a bay with no known volume'
 print('command     : the reported mute goes along unless one is asked for, an unknown bay is not muted')
 
 # ---------------------------------------------- another client's command
@@ -219,6 +224,92 @@ dolby.tick_volume(clock.now + VOLUME_REPORT_GUARD)
 rx(DOLBY, 0x12, bytes([9, 10, 10, 0]))
 assert (z0.volume, z1.volume) == (50, 10), 'Dolby zones share one state'
 print('dolby       : the zones following zone 0 take its command, each its own copy')
+
+# ---------------------------------------------- a ProAmp8's Dolby zone 0 takes a mute only without a volume
+def tail(d):
+    return d[24 + 18:24 + 21]
+dolby.tick_volume(clock.now + VOLUME_REPORT_GUARD)
+rx(DOLBY, 0x12, bytes([8, 50, 50, 0]))
+sent.clear()
+assert z0.mute_set(True)
+assert [tail(d) for d in commands()] == [bytes([0xFF, 0xFF, 3])], [tail(d).hex() for d in commands()]
+assert (z0.volume, z0.muted) == (50, True)
+dolby.tick_volume(clock.now + VOLUME_REPORT_GUARD)
+rx(DOLBY, 0x12, bytes([8, 50, 46, 3]))
+assert z0.mute_set(False) and tail(commands()[-1]) == bytes([0xFF, 0xFF, 0])
+assert (z0.volume_status._volume_left, z0.volume_status._volume_right, z0.muted) == (50, 46, False), 'a mute alone changed the volumes'
+dolby.tick_volume(clock.now + VOLUME_REPORT_GUARD)
+sent.clear()
+assert z0.volume_set(55, muted=False)
+assert [tail(d) for d in commands()] == [bytes([55, 55, 0xFF]), bytes([0xFF, 0xFF, 0])], 'volume first, then the mute alone'
+assert (z0.volume, z0.muted) == (55, False)
+rx(DOLBY, 0x12, bytes([8, 55, 55, 3]))       # the volume frame's report, with the mute as it was
+assert (z0.volume, z0.muted) == (55, False), 'the volume frame\'s report undid the mute'
+dolby.tick_volume(clock.now + VOLUME_REPORT_GUARD)
+assert (z0.volume, z0.muted) == (55, True)
+sent.clear()
+assert z0.volume_set(60)
+assert [tail(d) for d in commands()] == [bytes([60, 60, 0xFF]), bytes([0xFF, 0xFF, 3])], 'a raise left a muted zone 0 unmuted'
+assert (z0.volume, z0.muted) == (60, True)
+dolby.tick_volume(clock.now + VOLUME_REPORT_GUARD)
+sent.clear()
+assert z0.volume_set(60) and z0.volume_set(40)
+assert [tail(d) for d in commands()] == [bytes([60, 60, 3]), bytes([40, 40, 3])], 'the same or a lower volume went in parts'
+dolby.tick_volume(clock.now + VOLUME_REPORT_GUARD)
+rx(DOLBY, 0x12, bytes([8, 40, 40, 0]))
+sent.clear()
+assert z0.volume_set(45)
+assert [tail(d) for d in commands()] == [bytes([45, 45, 0])], 'a raise of an unmuted zone 0 went in parts'
+dolby.tick_volume(clock.now + VOLUME_REPORT_GUARD)
+sent.clear()
+levels = [zone.volume]
+assert zone.mute_set(True)
+assert [tail(d) for d in commands()] == [bytes([v, v, 3]) for v in levels], 'a zone other than a Dolby group\'s zone 0 went in parts'
+V2 = uid(0x43)
+rx(V2, 0x00, struct.pack('<H', 0x39) + nm('PROAMPv2') + nm('P8SN00000043') + nm('1.0')
+             + struct.pack('<I', int(DeviceFeature.VOLUME_CONTROL | DeviceFeature.AUDIO_ROUTING)))
+rx(V2, 0x02, rec(8, 1, 0, F.AUDIO_AMP_OUT | F.DOLBY))
+rx(V2, 0x12, bytes([8, 20, 20, 0]))
+v2 = mx.get_by_uid(MxrDeviceUid(V2)).get_by_portnum(8)
+assert v2.mute_set(True) and tail(commands()[-1]) == bytes([20, 20, 3]), 'another model\'s Dolby zone went in parts'
+mx.get_by_uid(MxrDeviceUid(V2)).tick_volume(clock.now + VOLUME_REPORT_GUARD)
+dolby.tick_volume(clock.now + VOLUME_REPORT_GUARD); tick(clock.now + VOLUME_REPORT_GUARD)
+print('dolby mute  : on zone 0 of a ProAmp8\'s Dolby group a mute goes without the volume, after it if one is given')
+
+# ---------------------------------------------- what a ProAmp8 refuses
+from mx_remote.Interface import AmpDolbySettings
+rx(DOLBY, 0x02, rec(16, 1, 8, F.AUDIO_AMP_OUT))
+sub9 = dolby.get_by_portnum(16)
+z1._audio_volume = mx_remote.VolumeMuteStatus(10, 10, False, False)
+sub9._audio_volume = mx_remote.VolumeMuteStatus(10, 10, False, False)
+sent.clear()
+assert not z1.volume_set(20) and not z1.mute_set(True), 'a Dolby follower took a command'
+assert not sub9.volume_set(20) and not sub9.mute_set(True), 'output 9 took a command'
+assert commands() == [] and (z1.volume, z1.muted) == (10, False), 'a refused command was sent or shown'
+with mock.patch.object(BayModule.Bay, 'linked_bay', new_callable=mock.PropertyMock, return_value=zone):
+    assert not z1.volume_set(20) and not z1.mute_set(True)
+assert commands() == [], 'a refused command went to the linked bay'
+rx(AMP, 0x02, rec(17, 0, 2, 0))
+plain = amp.get_by_portnum(17)
+assert not plain.has_volume_control
+with mock.patch.object(BayModule.Bay, 'linked_bay', new_callable=mock.PropertyMock, return_value=z1):
+    assert not plain.volume_set(20) and not plain.mute_set(True)
+assert commands() == [], 'a command through a link reached a bay the ProAmp8 refuses'
+standard = AmpDolbySettings()
+standard.mode = 0
+dolby._dolby_settings = standard
+assert z1.mute_set(True) and len(commands()) == 1, 'a bay with a stale DOLBY bit was refused in mode 0'
+assert not sub9.mute_set(True) and len(commands()) == 1, 'output 9 took a command in mode 0'
+rx(V2, 0x02, rec(9, 1, 1, F.AUDIO_AMP_OUT | F.DOLBY) + rec(16, 1, 8, F.AUDIO_AMP_OUT))
+rx(V2, 0x12, bytes([9, 20, 20, 0]))
+v2_bays = mx.get_by_uid(MxrDeviceUid(V2))
+assert v2.volume_set(30) and v2_bays.get_by_portnum(9).volume_set(30), 'another model\'s Dolby follower was refused'
+assert amp.get_by_portnum(16).volume_set(30), 'an output that is not output 9 was refused'
+dolby._dolby_settings = None
+for d in (dolby, amp, mx.get_by_uid(MxrDeviceUid(V2))):
+    d.tick_volume(clock.now + VOLUME_REPORT_GUARD)
+tick(clock.now + VOLUME_REPORT_GUARD)
+print('refused     : a ProAmp8 refuses its Dolby followers outside mode 0, and output 9, with nothing sent')
 
 # ---------------------------------------------- a command that did not go
 report(15, 30, True)
