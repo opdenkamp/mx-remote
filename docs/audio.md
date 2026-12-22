@@ -12,6 +12,8 @@ bay.volume_set(volume=50, muted=False)
 bay.mute_set(mute=True)
 ```
 
+- A volume past 0 or 100 goes as that limit, so `volume_up()` at 100 and
+  `volume_down()` at 0 send the limit again.
 - Without `muted`, a volume goes with the mute the bay last reported, or with
   "unchanged" while none is known.
 - On zone 0 of a ProAmp8's Dolby group, a mute goes in a command of its own

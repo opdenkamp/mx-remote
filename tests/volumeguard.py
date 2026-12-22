@@ -189,6 +189,19 @@ sent.clear()
 assert not unknown.mute_set(True) and commands() == [] and unknown.volume_status is None, 'a mute went to a bay with no known volume'
 print('command     : the reported mute goes along unless one is asked for, an unknown bay is not muted')
 
+# ---------------------------------------------- the limits
+tick(clock.now + VOLUME_REPORT_GUARD)
+report(15, 100, False)
+sent.clear()
+assert zone.volume_up() and zone.volume_set(150)
+tick(clock.now + VOLUME_REPORT_GUARD)
+report(15, 0, False)
+assert zone.volume_down() and zone.volume_set(-5)
+assert [d[24 + 18:24 + 21] for d in commands()] == [bytes([100, 100, 0])] * 2 + [bytes([0, 0, 0])] * 2, \
+    'a volume past a limit was not sent as the limit'
+tick(clock.now + VOLUME_REPORT_GUARD)
+print('limits      : a volume past 0 or 100 goes as the limit, a step at a limit included')
+
 # ---------------------------------------------- another client's command
 def their_command(volume, muted):
     rx(CLIENT, 0x14, AMP + struct.pack('<H', 15) + bytes([volume, volume, 3 if muted else 0]) + bytes(3))

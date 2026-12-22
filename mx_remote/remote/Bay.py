@@ -1418,6 +1418,10 @@ class Bay(BayBase):
         volume goes as the one last reported.'''
         if (not self.has_volume_control) or self._refuses_volume:
             return False
+        if (volume is not None):
+            # A unit reads a level above 100 as none, and a step at a limit
+            # still sends it, in case the unit is not where it last reported.
+            volume = max(0, min(100, volume))
         current = self.volume_status
         if (volume is None):
             if (current is None):
