@@ -12,6 +12,23 @@ bay.volume_set(volume=50, muted=False)
 bay.mute_set(mute=True)
 ```
 
+- Without `muted`, a volume goes with the mute the bay last reported, or with
+  "unchanged" while none is known.
+- A sent command shows at once in `bay.volume_status`, and `on_volume_changed`
+  reports it. A command that could not be sent returns False and changes
+  nothing.
+- For `VOLUME_REPORT_GUARD` (10 s) after the last command, the bay's reports
+  that disagree with it are held back. A ProAmp8 up to 5.1.12 first reports a
+  command's volume with the mute it had before, and a report built before the
+  command can still arrive after it.
+- `VOLUME_ASK_DELAY` (1 s) after the last command, the unit is asked for its
+  state once, with a discover naming it.
+- When the guard runs out, the held reports are taken, the latest leading on
+  each setting, whatever they say: a
+  command the unit did not take shows as not taken, and a change made on the
+  unit itself or by another client shows. Outside a guard every report shows
+  at once.
+
 ## Audio endpoints
 
 A OneIP device reports its audio endpoints, each with its features and a status

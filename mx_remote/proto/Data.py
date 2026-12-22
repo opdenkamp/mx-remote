@@ -139,6 +139,16 @@ class VolumeMuteStatus:
     def muted_right(self, muted:bool) -> None:
         self._muted_right = muted
 
+    def copy(self) -> 'VolumeMuteStatus':
+        return VolumeMuteStatus(self._volume_left, self._volume_right, self._muted_left, self._muted_right)
+
+    def agrees(self, command:'VolumeMuteStatus') -> bool:
+        '''Whether this report contradicts none of the settings command sets:
+        a setting either of them leaves out contradicts nothing.'''
+        return all((wanted is None) or (have is None) or (have == wanted) for have, wanted in (
+            (self._volume_left, command._volume_left), (self._volume_right, command._volume_right),
+            (self._muted_left, command._muted_left), (self._muted_right, command._muted_right)))
+
     def update(self, other:'VolumeMuteStatus') -> bool:
         changed = False
         if other._volume_left is not None:

@@ -827,12 +827,15 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         # only thing that notices: nothing arrives to mark a device gone, so a
         # pass skipped is a device that stays online in the registry for as long
         # as the client runs.
+        now = time.time()
         for uid, device in self.remotes.items():
+            # A device asked for its volume this pass needs no second discover.
+            asked = device.tick_volume(now)
             device.check_online()
             if device.check_configuration_complete_timeout():
                 if device.configuration_complete:
                     self._reasked.pop(uid, None)
-            elif device.online:
+            elif device.online and not asked:
                 self._reask(uid)
         self._check_controller_pulls(time.time())
         if ((engine := self.auth) is not None):

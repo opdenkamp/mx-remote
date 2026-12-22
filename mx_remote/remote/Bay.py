@@ -10,6 +10,8 @@ from __future__ import annotations
 import logging
 import socket
 import struct
+import time
+from dataclasses import dataclass
 from typing import Any, Callable
 from ..compat import override
 from ..proto.Constants import AmpTestTone, MxrSignalType, BayStatusMask, BayFeaturesMask, EdidProfile, RCType, RCAction, RCKey, decode_enum
@@ -56,6 +58,29 @@ from ..Uid import MxrBayUid
 from ..const import V2IP_UDP_PORT_AUDIO
 
 _LOGGER = logging.getLogger(__name__)
+
+VOLUME_ASK_DELAY = 1.0
+'''How long after the last volume command to a unit it is asked for its state,
+with a discover naming it, in seconds: one ask for a burst of commands, since
+each makes the unit resend everything it holds.'''
+
+VOLUME_REPORT_GUARD = 10.0
+'''How long after a volume command a bay's volume reports that disagree with
+it are held back, in seconds, after which the latest report is taken whatever
+it says. A ProAmp8 up to 5.1.12 reports a command's volume with the mute it
+had before, and the new mute only in a later report. The ask goes out up to a
+second after VOLUME_ASK_DELAY, and the unit's answer reaches its last output 2
+to 4 s after that.'''
+
+@dataclass
+class _VolumeGuard:
+    '''A volume command the bay's reports cannot yet undo.'''
+    command: VolumeMuteStatus
+    until: float
+    ask_at: float|None
+    '''When to ask the unit for its state; None once asked.'''
+    latest: VolumeMuteStatus|None = None
+    '''The latest report held back.'''
 
 _MODE_INPUT = 0
 _MODE_OUTPUT = 1
@@ -123,6 +148,7 @@ class Bay(BayBase):
         self._cec_detected = None
         self._arc = self.ARC_NONE
         self._audio_volume = None
+        self._volume_guard:_VolumeGuard|None = None
         self._rc_type = None
         self._edid_profile = None
         self._decoder_disabled = None
@@ -961,7 +987,20 @@ class Bay(BayBase):
             if ((other_bay := self.linked_bay) is not None) and other_bay.has_volume_control:
                 other_bay.on_mxr_update(other)
             return
+        guard = self._volume_guard
+        if (guard is not None):
+            # Merged, as the bay's state is: a report leaving a setting out
+            # keeps what an earlier held report said about it.
+            if (guard.latest is None):
+                guard.latest = other.copy()
+            else:
+                guard.latest.update(other)
+            if not other.agrees(guard.command):
+                return
+        self._apply_volume(other)
 
+    def _apply_volume(self, other:VolumeMuteStatus) -> None:
+        '''Take other as the bay's volume and mute, reporting a change.'''
         changed = False
         if self._audio_volume is None:
             self._audio_volume = other
@@ -1356,39 +1395,48 @@ class Bay(BayBase):
         return self.volume_set(self.volume - 1) if self.volume is not None else False
 
     def _volume_set(self, volume:int, muted:bool|None=None) -> bool:
+        '''Send volume and muted, and hold them as the bay's once sent, for
+        VOLUME_REPORT_GUARD against reports that disagree. With muted None the
+        bay's mute goes as it was last reported, and as "unchanged" (0xFF)
+        only while none is known: an older matrix takes 0xFF as a mute.'''
         if not self.has_volume_control:
             return False
-
-        new_value = self.volume_status
-        if new_value is None:
-            # no known value, create a new one
-            new_value = VolumeMuteStatus(volume_left=volume, volume_right=volume, muted_left=(volume != 0), muted_right=(volume != 0))
-        else:
-            # update the volume
-            new_value.volume = volume
-
-        self.volume_status = new_value
-
-        if BayFeaturesMask.DOLBY in self.features and (self.bay == 0):
-                for b in range(1, 4):
-                    bay = self.device.get_by_mode_bay(mode=self.mode, bay=b)
-                    if (bay is not None) and (BayFeaturesMask.DOLBY in bay.features):
-                        bay.volume_status = new_value # pyright: ignore[reportAttributeAccessIssue]
-
-        if (self.volume is None) or (volume > self.volume):
-            # unmute
-            self.volume_status.muted = False # pyright: ignore[reportOptionalMemberAccess]
-
-        if muted is not None:
-            # update the mute value if provided
-            new_value.muted = muted
-
-        # send the update to the remote device
-        pkt = FrameVolumeSet.construct(mxr=self.device.registry, target=self, volume=new_value)
-        if pkt is None:
+        current = self.volume_status
+        stereo = (current is None) or (current._volume_right is not None)
+        left = right = muted
+        if (muted is None) and (current is not None):
+            left, right = current._muted_left, current._muted_right
+        command = VolumeMuteStatus(volume_left=volume, volume_right=(volume if stereo else None),
+                                   muted_left=left, muted_right=right)
+        pkt = FrameVolumeSet.construct(mxr=self.device.registry, target=self, volume=command)
+        if (pkt is None) or (self.device.registry.transmit(pkt.frame) != len(pkt.frame)):
             return False
-        if self.device.registry.transmit(pkt.frame) == len(pkt.frame):
-            self.callbacks.on_volume_changed(bay=self, volume=new_value)
+        bays:list[Bay] = [self]
+        if BayFeaturesMask.DOLBY in self.features and (self.bay == 0):
+            for b in range(1, 4):
+                bay = self.device.get_by_mode_bay(mode=self.mode, bay=b)
+                if isinstance(bay, Bay) and (BayFeaturesMask.DOLBY in bay.features):
+                    bays.append(bay)
+        now = time.time()
+        for bay in bays:
+            bay._volume_guard = _VolumeGuard(command.copy(), now + VOLUME_REPORT_GUARD, now + VOLUME_ASK_DELAY)
+            bay._apply_volume(command.copy())
+        return True
+
+    def tick_volume(self, now:float) -> bool:
+        '''Run the bay's volume guard: True when its unit is due to be asked
+        for its state, which the caller does once for all of the unit's bays.
+        A guard that ran out takes the latest report it held back.'''
+        guard = self._volume_guard
+        if (guard is None):
+            return False
+        if (now >= guard.until):
+            self._volume_guard = None
+            if (guard.latest is not None):
+                self._apply_volume(guard.latest)
+            return False
+        if (guard.ask_at is not None) and (now >= guard.ask_at):
+            guard.ask_at = None
             return True
         return False
 

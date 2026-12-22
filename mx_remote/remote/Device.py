@@ -54,6 +54,7 @@ from ..Interface import (
 )
 from ..proto.BayConfig import BayConfig
 from ..proto.FrameHello import FrameHello
+from ..proto.FrameDiscover import FrameDiscover
 from ..proto.FrameMeshOperation import AUTO_ADDRESSES_PROTOCOL, MeshOperation, FrameMeshOperation
 from ..proto.FrameMirrorStatus import FrameMirrorStatus
 from ..proto.FrameFilterStatus import FrameFilterStatus
@@ -444,6 +445,19 @@ class Device(DeviceBase):
 		if (self.features is not None) and (DeviceFeature.STATUS_MCAST_FAULT in self.features):
 			return Endpoints.BOTH
 		return Endpoints.BROADCAST if self.broadcast_only(now) else Endpoints.MULTICAST
+
+	def tick_volume(self, now:float) -> bool:
+		'''Run the volume guards of the device's bays, and ask the device for
+		its state with a discover naming it when one is due. True when it was
+		asked.'''
+		due = False
+		for bay in self.bays.values():
+			if isinstance(bay, Bay) and bay.tick_volume(now):
+				due = True
+		if not due:
+			return False
+		pkt = FrameDiscover.construct(mxr=self.registry, target=self.remote_id)
+		return (pkt is not None) and (self.registry.transmit(pkt.frame) == len(pkt.frame))
 
 	def check_online(self) -> None:
 		# A bay list from a device gone silent still brings its bays in, and
