@@ -49,14 +49,9 @@ PATTERNS = {
 LENGTHS = list(range(0, 72)) + [100, 127, 128, 151, 152, 153, 200, 255, 300, 514]
 
 # Opcodes that raise on some length, and what each raises. Every one predates
-# this sweep. The first four decline a payload shorter than the fields they read
-# by raising out of their constructor, where returning no value would say the
-# same thing; the last two are not length faults at all.
+# this sweep.
 KNOWN = {
-    0x1F: 'V2IP_SOURCE_SWITCH   - short payload raises "invalid FrameV2IPSourceSwitch size"',
-    0x24: 'V2IP_MANUAL_SRC_SW   - short payload raises "invalid FrameV2IPManualSourceSwitch size"',
     0x29: 'NET_LINK_STATUS      - IndexError and struct.error on all but an empty payload',
-    0x3C: 'V2IP_DEVICE_CFG      - short payload raises "invalid v2ip configuration"',
     0x3D: 'AMP_ZONE_SETTINGS    - AttributeError reading a member off a value that is None',
 }
 
@@ -97,6 +92,20 @@ assert not unexpected, \
 fixed = sorted(set(KNOWN) - set(raised))
 assert not fixed, \
     'these no longer raise on any length; drop them from KNOWN: %s' % [f'0x{o:02X}' for o in fixed]
+
+# A unit drops a source switch, a manual switch or a device configuration
+# shorter than its fixed fields, and so does the factory: one byte short is no
+# frame, the shortest whole one is.
+mx = mx_remote.Remote(open_connection=False)
+mx._uid = bytes(range(100, 116))
+for opcode, shortest in ((0x1F, 24), (0x24, 40), (0x3C, 64)):
+    for length, decoded in ((shortest - 1, False), (shortest, True)):
+        raw = bytearray(create_mxr_frame(UID, opcode, bytes(length)))
+        raw[2] = MXR_OPCODE_VERSIONS[opcode]
+        with contextlib.redirect_stdout(io.StringIO()):
+            frame = process_mxr_frame(mx, time.time(), bytes(raw), ADDR)
+        assert (frame is not None) == decoded, f'0x{opcode:02X} of {length} bytes decoded: {frame is not None}'
+print('shortest: 0x1F from 24 bytes, 0x24 from 40, 0x3C from 64')
 
 stamps = sum(len({1, MXR_OPCODE_VERSIONS[op], MXR_PROTOCOL_VERSION}) for op in MXR_OPCODE_VERSIONS)
 print(f'sweep : {len(MXR_OPCODE_VERSIONS)} opcodes x {len(PATTERNS)} patterns '

@@ -37,8 +37,19 @@ def process_mxr_frame(mxr:DeviceRegistry, timestamp:float, data:bytes, addr:tupl
 		print(f"failed to process frame: {traceback.format_exc()}")
 		raise
 
+_SHORTEST:dict[int, int] = {
+	0x1F: 24,	# V2IP_SOURCE_SWITCH: target uid, video and audio group
+	0x24: 40,	# V2IP_MANUAL_SOURCE_SWITCH: target uid, three streams
+	0x3C: 64,	# V2IP_DEVICE_CFG: up to the scaling block
+}
+'''The shortest payload of an opcode whose decoder reads fixed fields, which a
+unit drops when shorter, as this declines it.'''
+
 def _mxr_frame_factory(hdr:FrameHeader, timestamp:float) -> FrameBase|None:
-	'''Create a typed frame object from a decoded MX Remote header.'''
+	'''Create a typed frame object from a decoded MX Remote header, or None
+	for a payload too short for its opcode.'''
+	if (len(hdr.payload or b'') < _SHORTEST.get(hdr.opcode, 0)):
+		return None
 	if hdr.opcode == 0x00:
 		from .FrameHello import FrameHello
 		return FrameHello(header=hdr, timestamp=timestamp)

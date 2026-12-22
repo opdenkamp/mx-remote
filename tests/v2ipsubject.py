@@ -16,7 +16,7 @@ every drop assertion on its own, so the writes that must land are what give the
 ones that must not their meaning.
 '''
 
-import contextlib, io, os, struct, sys, logging
+import os, struct, sys, logging
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 logging.disable(logging.CRITICAL)
 import mx_remote
@@ -133,17 +133,9 @@ assert older.oneip_details.tx_rate == 70, older.oneip_details
 
 # A whole configuration or nothing. Shorter than the oldest complete form is a
 # frame no device acts on, and the fields it does carry are not worth holding a
-# configuration nothing else believes in. This opcode refuses one by raising out
-# of its constructor, which is how it has always declined a payload too short
-# for the fields it reads.
+# configuration nothing else believes in, so it is dropped undecoded.
 short = hello(uid(0x0E), SINK)
-try:
-    # the factory prints a traceback of its own before re-raising
-    with contextlib.redirect_stdout(io.StringIO()):
-        rx(uid(0x0E), 0x3C, cfg(uid(0x0E), rate=70)[:63])
-    raise SystemExit('a configuration short of any whole form was decoded')
-except Exception as e:
-    assert 'invalid v2ip configuration' in str(e), e
+rx(uid(0x0E), 0x3C, cfg(uid(0x0E), rate=70)[:63])
 assert short.oneip_details is None, 'a partial configuration moved a record'
 print('64-byte form: read in full, and 63 bytes is not a configuration')
 
