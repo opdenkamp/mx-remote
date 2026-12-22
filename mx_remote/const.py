@@ -14,7 +14,7 @@ Default communication modes:
 """
 import os
 
-VERSION = '15.6.0'
+VERSION = '15.7.0'
 __version__ = VERSION
 
 MX_BCAST_UDP_PORT = 8811
