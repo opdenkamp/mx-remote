@@ -36,6 +36,7 @@ from .proto.Svd import SvdMap, lookup_svd
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 if TYPE_CHECKING:
 	from .proto.FrameProxy import ProxyAes67Output
+	from .remote.Unit import MeshMembership, OneIPStreamsRequest, OneIPUnitRoute
 from .Uid import MxrDeviceUid, MxrBayUid
 
 _LOGGER = logging.getLogger(__name__)
@@ -5498,6 +5499,35 @@ class MxrCallbacks:
         vendor id. A message from a sender this client has not yet heard
         announce itself is dropped, as every frame is, and this client never
         receives its own. '''
+        pass
+
+    def on_oneip_unit_route(self, route:'OneIPUnitRoute|None') -> None:
+        ''' called, with Remote(oneip_unit=...), when the mesh routed the
+        unit's output: 'route' is what it plays from now on, None for nothing.
+        Also called for a route the same as the current one. Not called for a
+        route Remote.set_oneip_unit_route() picked. '''
+        pass
+
+    def on_oneip_unit_streams(self, request:'OneIPStreamsRequest') -> None:
+        ''' called, with Remote(oneip_unit=...), when the mesh asks the unit's
+        input to move its streams: to the groups 'request' names, to new ones,
+        or back to automatic assignment. The application moves them and
+        confirms with Remote.set_oneip_unit(). '''
+        pass
+
+    def on_oneip_unit_name_requested(self, port:int, name:str) -> None:
+        ''' called, with Remote(oneip_unit=...), when the mesh asks to rename
+        the unit's input (port 0) or output (port 127) to 'name', an empty one
+        asking for the default name. The application answers with
+        Remote.set_oneip_unit(); until then the name stays. '''
+        pass
+
+    def on_mesh_membership(self, membership:'MeshMembership') -> None:
+        ''' called, with Remote(oneip_unit=...), when the mesh moved the unit
+        to another controller, to none, or gave it another token. The
+        application stores 'membership' and restores it with
+        Remote(mesh_membership=...). Not called for a move
+        Remote.set_mesh_controller() made. '''
         pass
 
 # The V2IP spelling of a name here, from before the rename to OneIP.

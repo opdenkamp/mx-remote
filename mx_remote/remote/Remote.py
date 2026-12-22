@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from .ConnectionAsync import Announcer, ConnectionAsync
 from .Proxy import ProxyConfig, ProxyConnection, ProxyLink, proxy_available
 from .Auth import RemoteAuth
+from .Unit import MeshMembership, OneIPUnit, RemoteUnit
 from .Preview import OneIPPreview, OneIPPreviewFrame, PreviewHub
 from ..auth.frame import Signed, is_signed
 from ..auth.store import AuthStore
@@ -138,9 +139,13 @@ def announced_only(features:DeviceFeature) -> DeviceFeature:
     - OSD_SYNC: a source sends its overlay syncs to every device with it, in
       whatever mesh.
 
+    - ONEIP_SOURCE, ONEIP_SINK and VIDEO_ROUTING: a OneIP unit's, which a
+      controller there would route.
+
     MESH_MEMBER stays: without it a unit takes this client for a unit free to
     join its mesh."""
-    return features & ~(DeviceFeature.MANAGER | DeviceFeature.MESH_MASTER | DeviceFeature.OSD_SYNC)
+    return features & ~(DeviceFeature.MANAGER | DeviceFeature.MESH_MASTER | DeviceFeature.OSD_SYNC
+                        | DeviceFeature.ONEIP_SOURCE | DeviceFeature.ONEIP_SINK | DeviceFeature.VIDEO_ROUTING)
 
 MCAST_FAULT_GRACE = 60.0
 '''How long a peer is heard before it counts towards a multicast fault, in
@@ -227,10 +232,10 @@ def _missed_state(before:_Heard|None, device:DeviceBase) -> bool:
     away, boot_bit = before
     return away and (boot_bit == (DeviceFeature.BOOT_BIT in features))
 
-class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
+class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit):
     ''' Main component that handles the network connections and registration of remote devices '''
 
-    def __init__(self, target_ip:str|None=None, port:int|None=None, http_session:aiohttp.ClientSession|None=None, open_connection:bool=True, callbacks:MxrCallbacks|None=None, name:str="MXR Python", local_ip:str|None=None, broadcast:bool|None=None, addr_filter:str|None=None, uid_path:str|None=None, logo_port:int|None=None, serial:str=CLIENT_SERIAL, version:str|None=None, mesh_device:bool=False, dedicated_controller:bool=False, osd_sync:bool=False, announce_interfaces:list[str]|None=None, proxy:ProxyConfig|None=None, auth:AuthStore|None=None) -> None:
+    def __init__(self, target_ip:str|None=None, port:int|None=None, http_session:aiohttp.ClientSession|None=None, open_connection:bool=True, callbacks:MxrCallbacks|None=None, name:str="MXR Python", local_ip:str|None=None, broadcast:bool|None=None, addr_filter:str|None=None, uid_path:str|None=None, logo_port:int|None=None, serial:str=CLIENT_SERIAL, version:str|None=None, mesh_device:bool=False, dedicated_controller:bool=False, osd_sync:bool=False, announce_interfaces:list[str]|None=None, proxy:ProxyConfig|None=None, auth:AuthStore|None=None, oneip_unit:OneIPUnit|None=None, mesh_membership:MeshMembership|None=None) -> None:
         '''Initialise the remote controller.
 
         :param target_ip: for tests and development only: replaces both
@@ -318,6 +323,19 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
             methods pair units as the controller of the keys. While frames are
             authenticated a payload is at most 1420 bytes. Needs the
             mx_remote[auth] extra; refused with proxy.
+        :param oneip_unit: run this client as a OneIP unit with this input,
+            output or both, rather than as a mesh device without bays: the
+            client describes it to the mesh as a unit describes itself, and
+            takes routes, stream groups, renames and mesh membership from the
+            mesh, reporting each through MxrCallbacks. Needs mesh_device and a
+            serial of at most 13 characters that does not start P9SN0000 or
+            P9SNDEV-; refused with dedicated_controller and for a unit
+            unit_refusal() refuses.
+        :param mesh_membership: the mesh controller and membership token the
+            unit followed when it last ran, which the application stored from
+            MxrCallbacks.on_mesh_membership(). Refused without oneip_unit,
+            for a token without a controller, and, at start, for a controller
+            that is this client.
         '''
         DeviceRegistry.__init__(self)
         ConnectionCallbacks.__init__(self)
@@ -364,6 +382,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         self._mesh_controller:MxrDeviceUid|None = None
         self._mesh_bays_mapped = False
         self._setup_completed = False
+        self._unit_init(oneip_unit, mesh_membership, mesh_device, dedicated_controller, serial)
         self._closing = False
         self._own_session = (http_session is None)
         self._callbacks = State(callbacks, http_session)
@@ -651,11 +670,20 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         says it has bays. Only the announcement changes: membership reports, and
         the units that follow this client, are the caller's to keep in step. A
         change is announced at once rather than at the next scheduled hello.
+
+        On a OneIP unit it is the unit's membership that changes, as a unit
+        moves: its own uid is ignored, a new controller starts with token 0,
+        leaving tells the old controller, and the controller it already
+        follows only reports the membership again.
+        MxrCallbacks.on_mesh_membership() is not called.
         '''
         if (controller is not None):
             controller = MxrDeviceUid(controller)
             if controller.empty:
                 controller = None
+        if (self.oneip_unit is not None):
+            self._unit_set_controller(controller)
+            return
         if ((engine := self.auth) is not None):
             if (controller is None):
                 # Leaving the mesh after its controller's UNREGISTER drops the keys.
@@ -761,6 +789,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
                 self._endpoints_opened = time.time()
                 self._open_announcers()
                 await self.conn.start_srv()
+                self._unit_moved()
                 # The sync units hold names the port, which the move keeps.
                 await self._logos.move_to(self._local_ip or '0.0.0.0')
                 await self._move_preview_servers(self._local_ip or '0.0.0.0')
@@ -838,6 +867,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
             elif device.online and not asked:
                 self._reask(uid)
         self._check_controller_pulls(time.time())
+        self._unit_tick()
         if ((engine := self.auth) is not None):
             engine.tick(time.time())
             self._deliver_auth_events()
@@ -862,6 +892,9 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         if (self.conn is None):
             raise Exception("connection not open")
         await self._load_uid()
+        if (self.oneip_unit is not None) and (self._mesh_controller == self.uid):
+            raise ValueError("a OneIP unit's restored mesh membership names this client")
+        self._unit_opening()
         # The first hello on new sockets goes to both endpoints.
         self._hello_on_broadcast = None
         self._own_controller.sent = None
@@ -876,8 +909,10 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         #
         # The discover behind it makes each peer hello back rather than waiting
         # out its own announce interval. It goes second so a peer has our
-        # announce before it answers.
+        # announce before it answers. A OneIP unit describes itself between
+        # the two.
         self.tx_hello()
+        self._unit_start()
         self.tx_discover()
         for loop in (self._background_probe(), self._osd_loop()):
             task = asyncio.create_task(loop)
@@ -897,6 +932,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
+        self._unit_close()
         self._osd.drop()
         self._previews.close()
         await self._logos.stop()
@@ -2144,6 +2180,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
                 known = self.remotes.get(frame.remote_id)
                 before = None if (known is None) else _heard(known)
                 frame.process()
+                self._unit_on_frame(frame)
                 device = self.remotes.get(frame.remote_id)
                 if (device is not None) and _missed_state(before, device):
                     self._state_request = frame.remote_id
@@ -2637,6 +2674,8 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth):
             # drops this client's frames until it has had a hello; the next
             # scheduled one can be seconds away.
             self.tx_hello()
+            if isinstance(data, FrameDiscover):
+                self._unit_discovered(data.target_uid)
 
     def _on_mesh_replace(self, frame:FrameMeshReplace) -> None:
         '''Keep a list, and hand a query, request or answer to the callbacks. An

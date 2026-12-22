@@ -81,6 +81,10 @@ Available callback methods:
 | `on_port_metadata_changed` | the port metadata this client holds changed |
 | `on_port_long_name_changed` | the long name of a port this client holds changed |
 | `on_port_metadata_generation_changed` | the generation of that port metadata changed |
+| `on_oneip_unit_route` | with `Remote(oneip_unit=...)`: the mesh routed the unit's output |
+| `on_oneip_unit_streams` | with `Remote(oneip_unit=...)`: the mesh asks the unit's input to move its streams |
+| `on_oneip_unit_name_requested` | with `Remote(oneip_unit=...)`: the mesh asks to rename the unit's input or output |
+| `on_mesh_membership` | with `Remote(oneip_unit=...)`: the mesh moved the unit to another controller or token |
 
 You can also register per-device and per-bay callbacks:
 

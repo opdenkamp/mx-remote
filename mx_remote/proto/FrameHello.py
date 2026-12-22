@@ -90,6 +90,9 @@ class FrameHello(FrameBase):
         # broadcast too.
         if getattr(mxr, 'multicast_fault', False):
             features |= DeviceFeature.STATUS_MCAST_FAULT
+        # A OneIP unit announces its bays and membership as a unit does.
+        if callable(unit_features := getattr(mxr, '_unit_features', None)):
+            features = unit_features(features)
         return features
 
     @cached_property

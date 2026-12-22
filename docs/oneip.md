@@ -1177,3 +1177,121 @@ without a time zone announces an empty one.
 ---
 
 [Documentation index](README.md) | [Project README](https://github.com/opdenkamp/mx-remote#readme)
+
+## Running as a OneIP unit
+
+A client made with `Remote(oneip_unit=...)` is a OneIP unit to the mesh rather
+than a mesh device without bays: an input (port 0), an output (port 127), or
+both. It describes itself as a unit does, and a mesh controller routes,
+renames and adopts it as it would any unit.
+
+```python
+unit = OneIPUnit(
+    input=OneIPUnitInput('Laptop', video=OneIPUnitStream('239.1.2.3'),
+                         audio=OneIPUnitStream('239.1.2.4'), anc=OneIPUnitStream('239.1.2.5')),
+    output=OneIPUnitOutput('Player'))
+mx = Remote(mesh_device=True, serial='APP0123456789', oneip_unit=unit,
+            mesh_membership=stored_membership, callbacks=MyCallbacks())
+```
+
+- A stream at `0.0.0.0` is none; port 0 is the stream's standard port: video
+  50020, ancillary 50021, audio 50022. Streams need a video and an ancillary
+  group, all multicast, no two on the same group and port.
+- Names are 1 to 15 printable Latin-1 characters.
+- The serial is 1 to 13 characters, not starting `P9SN0000` or `P9SNDEV-`:
+  a unit takes those for a client without bays or a development unit.
+- `mesh_device` is required; `dedicated_controller` is refused.
+
+The library keeps the unit's state and speaks for it on the wire. Playing a
+route, sending the streams, storing the membership and the names are the
+application's.
+
+### What it sends
+
+At start, after a socket move and when a discover names it: its hello, then
+the whole description. It repeats every 45 to 60 s, stretched by one step for
+every 32 devices known; a discover to every device brings it within 5 s on the
+same scale, never later than it was due. A frame that fails to send has all of
+it go again on the next second.
+
+Its hello announces `CONFIG_INITIALISED`, `ONEIP_SOURCE` for an input,
+`ONEIP_SINK | VIDEO_ROUTING` for an output, and `MESH | MESH_MEMBER` only while
+it follows a controller. It never announces `MANAGER` or `MESH_MASTER`. The
+last hello `close()` sends carries `STATUS_REBOOTING`.
+
+`set_oneip_unit()` describes it anew: new names, streams or signal go out at
+once, and nothing when nothing changed. Its input or output cannot come or go.
+
+```python
+mx.set_oneip_unit(OneIPUnit(
+    input=OneIPUnitInput('Laptop', video=..., audio=..., anc=...,
+                         signal=OneIPUnitSignal(OneIPUnitVideo(svd=16, width=1920, height=1080,
+                                                               colour=0, bpp=8), frame_rate=60)),
+    output=OneIPUnitOutput('Player')))
+```
+
+### What it takes from the mesh
+
+A command counts from the controller the unit follows, or from a device
+announcing `MANAGER`, unless frame authentication withheld its authority.
+
+| From the mesh | Callback | The application |
+|---|---|---|
+| a route of the output | `on_oneip_unit_route(route)`, `None` for nothing | plays `route.streams`, the sound from `route.audio_source` |
+| new stream groups, new ones picked, or automatic ones | `on_oneip_unit_streams(request)` | moves its streams, then `set_oneip_unit()` |
+| a rename of port 0 or 127, `''` for the default name | `on_oneip_unit_name_requested(port, name)` | `set_oneip_unit()` with the name |
+| a new controller or token | `on_mesh_membership(membership)` | stores it for `Remote(mesh_membership=...)` |
+
+A route names the unit whose streams it plays, zero when no known unit sends
+them. Units played from are numbered 1 to 126 in the order first played and
+keep their number; past 126 the numbering restarts with the current route.
+
+The application picks a route of its own with `set_oneip_unit_route(route)`:
+the mesh hears it as the unit's own choice, and no callback follows.
+`set_mesh_controller()` moves the unit as the mesh would, with a fresh token;
+leaving tells the old controller, signed while the mesh keys are still held.
+The controller it already follows only reports the membership again. No
+callback follows either.
+
+Not built: the output's own signal, a number for another output's audio
+return, and leaving a controller that stops being one.
+
+```{eval-rst}
+.. autoclass:: mx_remote.OneIPUnit
+   :members:
+
+.. autoclass:: mx_remote.OneIPUnitInput
+   :members:
+
+.. autoclass:: mx_remote.OneIPUnitOutput
+   :members:
+
+.. autoclass:: mx_remote.OneIPUnitStream
+   :members:
+
+.. autoclass:: mx_remote.OneIPUnitSignal
+   :members:
+
+.. autoclass:: mx_remote.OneIPUnitVideo
+   :members:
+
+.. autoclass:: mx_remote.OneIPUnitAudio
+   :members:
+
+.. autoclass:: mx_remote.OneIPUnitRoute
+   :members:
+
+.. autoclass:: mx_remote.OneIPUnitStreams
+   :members:
+
+.. autoclass:: mx_remote.OneIPStreamsRequest
+   :members:
+
+.. autoclass:: mx_remote.OneIPStreamsKind
+   :members:
+
+.. autoclass:: mx_remote.MeshMembership
+   :members:
+
+.. autofunction:: mx_remote.unit_refusal
+```
