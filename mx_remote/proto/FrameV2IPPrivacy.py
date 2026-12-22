@@ -44,9 +44,22 @@ def _stream(s:bytes) -> OneIPPrivacyStream:
                               key_generator=bytes(s[19:35]), key_id=bytes(s[35:43]),
                               key_version=key_version)
 
+def _stream_bytes(s:OneIPPrivacyStream) -> bytes:
+    return (ipaddress.IPv4Address(s.group).packed + struct.pack('<HBB', s.port, s.version, 0)
+            + bytes([1 if s.on else 0, s.full_id, s.short_id]) + bytes(s.iv) + bytes(s.key_generator)
+            + bytes(s.key_id) + struct.pack('<I', s.key_version) + bytes(1))
+
 class FrameV2IPPrivacy(FrameBase):
     '''A OneIP source unit's report of how it encrypts its streams, or a request
     for one.'''
+    @staticmethod
+    def construct_report(mxr:DeviceRegistry, uid:MxrDeviceUid, privacy:OneIPPrivacy) -> FrameBase|None:
+        '''A report under uid of its video, audio and ancillary data streams.
+        The preview's entry is left out, as a source without one leaves it.'''
+        payload = uid.byte_value + bytes([PRIVACY_REPORT, PRIVACY_STREAMS, 0, 0]) \
+            + b''.join(_stream_bytes(s) for s in (privacy.video, privacy.audio, privacy.anc))
+        return FrameBase.construct_base(mxr=mxr, opcode=0x54, payload=payload)
+
     @staticmethod
     def construct_request(mxr:DeviceRegistry, target:Any, target_uid:MxrDeviceUid|None) -> FrameBase|None:
         '''A request naming the source unit asked, or the zero uid for every one.'''

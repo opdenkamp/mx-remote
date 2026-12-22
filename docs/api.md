@@ -23,6 +23,13 @@ that keeps both in step with the mesh. `reboot_all()`, `reboot_mesh()`,
    :members:
 ```
 
+`Remote` announces the privacy of the client's own streams through these:
+
+```{eval-rst}
+.. automodule:: mx_remote.remote.PrivacyAnnounce
+   :members:
+```
+
 ## Devices, bays and callbacks
 
 A client works against these types rather than the classes implementing them:

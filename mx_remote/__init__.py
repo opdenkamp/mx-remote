@@ -30,6 +30,7 @@ from .remote.Remote import Remote
 from .remote.Proxy import ProxyConfig, ProxyKeyPair, proxy_fingerprint
 from .remote.Auth import AuthFrame, AuthJoin, AuthNotConfigured, AuthPeer, AuthResend, AuthStatus, CarryPage, KeyControllerState
 from .remote.Preview import OneIPPreview, OneIPPreviewFrame, OneIPPreviewState
+from .remote.PrivacyAnnounce import PRIVACY_INTERVAL, privacy_refusal
 from .remote.Unit import (MeshMembership, OneIPStreamsKind, OneIPStreamsRequest, OneIPUnit, OneIPUnitAudio,
                           OneIPUnitInput, OneIPUnitOutput, OneIPUnitRoute, OneIPUnitSignal, OneIPUnitStream,
                           OneIPUnitStreams, OneIPUnitVideo, unit_refusal)

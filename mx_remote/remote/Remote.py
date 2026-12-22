@@ -26,6 +26,7 @@ from .ConnectionAsync import Announcer, ConnectionAsync
 from .Proxy import ProxyConfig, ProxyConnection, ProxyLink, proxy_available
 from .Auth import RemoteAuth
 from .Unit import MeshMembership, OneIPUnit, RemoteUnit
+from .PrivacyAnnounce import RemotePrivacy
 from .Preview import OneIPPreview, OneIPPreviewFrame, PreviewHub
 from ..auth.frame import Signed, is_signed
 from ..auth.store import AuthStore
@@ -232,7 +233,7 @@ def _missed_state(before:_Heard|None, device:DeviceBase) -> bool:
     away, boot_bit = before
     return away and (boot_bit == (DeviceFeature.BOOT_BIT in features))
 
-class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit):
+class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, RemotePrivacy):
     ''' Main component that handles the network connections and registration of remote devices '''
 
     def __init__(self, target_ip:str|None=None, port:int|None=None, http_session:aiohttp.ClientSession|None=None, open_connection:bool=True, callbacks:MxrCallbacks|None=None, name:str="MXR Python", local_ip:str|None=None, broadcast:bool|None=None, addr_filter:str|None=None, uid_path:str|None=None, logo_port:int|None=None, serial:str=CLIENT_SERIAL, version:str|None=None, mesh_device:bool=False, dedicated_controller:bool=False, osd_sync:bool=False, announce_interfaces:list[str]|None=None, proxy:ProxyConfig|None=None, auth:AuthStore|None=None, oneip_unit:OneIPUnit|None=None, mesh_membership:MeshMembership|None=None) -> None:
@@ -383,6 +384,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit):
         self._mesh_bays_mapped = False
         self._setup_completed = False
         self._unit_init(oneip_unit, mesh_membership, mesh_device, dedicated_controller, serial)
+        self._privacy_init()
         self._closing = False
         self._own_session = (http_session is None)
         self._callbacks = State(callbacks, http_session)
@@ -868,6 +870,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit):
                 self._reask(uid)
         self._check_controller_pulls(time.time())
         self._unit_tick()
+        self._privacy_tick(time.time())
         if ((engine := self.auth) is not None):
             engine.tick(time.time())
             self._deliver_auth_events()
@@ -2181,6 +2184,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit):
                 before = None if (known is None) else _heard(known)
                 frame.process()
                 self._unit_on_frame(frame)
+                self._privacy_on_frame(frame)
                 device = self.remotes.get(frame.remote_id)
                 if (device is not None) and _missed_state(before, device):
                     self._state_request = frame.remote_id

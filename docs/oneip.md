@@ -757,6 +757,38 @@ own = mx.auth_own_stream_key(key_generator, key_version)  # for a stream it send
 - Streams under the same key generator and version share one key; only the IV
   tells them apart. A `StreamKey` keeps the key out of its repr.
 
+#### Announcing a client's own streams
+
+A client sending OneIP streams of its own reports how they are encrypted as a
+source unit does, so a unit receiving them can decrypt them:
+
+```python
+own = mx.auth_own_stream_key(key_generator, key_version)
+stream = OneIPPrivacyStream(group='239.1.2.3', port=50020, version=1, on=True, full_id=3, short_id=4,
+                            iv=iv, key_generator=key_generator, key_id=own.key_id,
+                            key_version=key_version)
+mx.announce_oneip_privacy(OneIPPrivacy(video=stream, audio=audio_stream, anc=anc_stream))
+...
+mx.announce_oneip_privacy(None)   # the streams go back to the clear
+```
+
+- The report goes out at once, every 30 s after, and whenever a device asks
+  for it, by this client's uid or every source's. It returns False when it
+  could not be sent; the report stays and goes on the next pass of the probe
+  loop.
+- Every change steps a stream's `version`, and each stream encrypted under one
+  key has its own `iv`, a new one whenever its counter restarts. The library
+  sends what it is given and checks neither.
+- An encrypted stream needs two different header extension ids, each 1 to 14;
+  a report with others raises ValueError and the current one stays. A client
+  reports no preview entry.
+- `None` sends the last report once more with every stream in the clear and
+  its version stepped, and then nothing.
+- A unit keeps the entry for a stream, matched by group and port, only from a
+  client whose hello it has heard, and drops it when the client restarts or
+  the stream goes unreported for 10 s.
+- Refused behind a controller's driver proxy.
+
 ### Every device at once
 
 One broadcast changes settings on every OneIP device of the mesh. Each device

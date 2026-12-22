@@ -74,6 +74,7 @@ SUITES = [
     'endpoints',    # both endpoints a unit has, and each frame's endpoints
     'registry',     # the device registry kept as a unit keeps it
     'oneiproute',   # a OneIP output unit routed and unrouted as a controller does
+    'privacyannounce',  # this client's report of how its own streams are encrypted
     'oneipunit',    # this client as a OneIP unit: its description and what it takes from the mesh
     'connect',      # the Pulse-Eight device a connect frame names on a bay
     'baycontent',   # what the source on an input is showing
