@@ -117,6 +117,11 @@ def interface_address(interface:str) -> str:
         raise OSError(errno.EADDRNOTAVAIL, f"interface {interface} has no IPv4 address")
     return next((a for a in held if not ipaddress.IPv4Address(a).is_loopback), held[0])
 
+def join_by_index(sock:socket.socket, group:str, index:int) -> None:
+    '''Join group on the interface with this index, which needs no address.'''
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                    struct.pack('=4s4si', socket.inet_aton(group), bytes(4), index))
+
 class Announcer:
     """A send-only socket on an interface other than the selected one, which
     announces this client there and takes nothing in.
@@ -181,6 +186,9 @@ class _Endpoint(asyncio.DatagramProtocol):
         self.arrival:int|None = None
         '''The index of the one interface datagrams are taken from, None for
         any.'''
+        self.interface:str|None = None
+        '''The interface to use by name because it has no address, None
+        otherwise.'''
         super().__init__()
 
     @property
@@ -222,6 +230,8 @@ class _Endpoint(asyncio.DatagramProtocol):
         _LOGGER.debug(f"open rx socket {self.target_ip}:{self.port}")
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if (self.interface is not None):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, self.interface.encode())
         if is_posix_os():
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
 
@@ -230,7 +240,9 @@ class _Endpoint(asyncio.DatagramProtocol):
         # the note at the top of this module.
         sock.bind(('', self.port))
 
-        if self.is_multicast:
+        if self.is_multicast and (self.interface is not None) and (self.arrival is not None):
+            join_by_index(sock, self.target_ip, self.arrival)
+        elif self.is_multicast:
             if (self._local_ip is None):
                 sock.close()
                 return None
@@ -249,8 +261,14 @@ class _Endpoint(asyncio.DatagramProtocol):
 
     async def start(self) -> None:
         loop = asyncio.get_running_loop()
-        self._tx_socket = self._create_tx_socket()
+        if (self.interface is None):
+            self._tx_socket = self._create_tx_socket()
         rx = self._create_rx_socket()
+        if (self.interface is not None) and (rx is not None):
+            # Without an address to tell a second socket on this port apart,
+            # the one socket, tied to the interface, also sends.
+            rx.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, MULTICAST_TTL)
+            self._tx_socket = rx.dup()
         if (self.arrival is None) or (rx is None):
             await loop.create_datagram_endpoint(lambda: self, sock=rx)
             return
@@ -306,7 +324,8 @@ class _Endpoint(asyncio.DatagramProtocol):
 
 class ConnectionAsync:
     ''' send and receive UDP data, by both endpoints a unit has '''
-    def __init__(self, callbacks:ConnectionCallbacks, local_ip:str|None=None, target_ip:str|None=None, port:int|None=None) -> None:
+    def __init__(self, callbacks:ConnectionCallbacks, local_ip:str|None=None, target_ip:str|None=None, port:int|None=None,
+                 interface:str|None=None) -> None:
         '''Both endpoints a unit has on the interface at local_ip, or the first
         one found.
 
@@ -318,10 +337,15 @@ class ConnectionAsync:
         On Linux, an interface selected by local_ip is the only one datagrams
         are taken from, so a device reachable only by another interface stays
         unknown; start_srv() fails when no interface holds the address.
-        Elsewhere, broadcasts on every interface still arrive.'''
+        Elsewhere, broadcasts on every interface still arrive.
+
+        interface names one without an IPv4 address to use in place of local_ip,
+        on Linux. The host then knows no subnet broadcast address: broadcasts go
+        to 255.255.255.255, and it takes none sent to the subnet's own.'''
         self._callbacks = callbacks
         self._local_ip = local_ip
         self._selected = local_ip or None
+        self._interface = interface
         self._closed = True
         if (target_ip is not None):
             self._endpoints = [_Endpoint(self, target_ip, port or MX_MCAST_UDP_PORT, self.local_ip,
@@ -329,7 +353,8 @@ class ConnectionAsync:
                                          else Endpoints.BROADCAST)]
             return
         self._endpoints = [_Endpoint(self, MX_MCAST_UDP_IP, MX_MCAST_UDP_PORT, self.local_ip, Endpoints.MULTICAST)]
-        if ((broadcast := mxr_broadcast_address(self.local_ip)) is not None):
+        broadcast = '255.255.255.255' if (interface is not None) else mxr_broadcast_address(self.local_ip)
+        if (broadcast is not None):
             self._endpoints.append(_Endpoint(self, broadcast, MX_BCAST_UDP_PORT, self.local_ip, Endpoints.BROADCAST))
         else:
             _LOGGER.warning("failed to determine the broadcast address, running the multicast endpoint alone")
@@ -349,6 +374,8 @@ class ConnectionAsync:
 
     @property
     def local_ip(self) -> str|None:
+        if (self._interface is not None):
+            return None
         if (self._local_ip is None) or (len(self._local_ip) == 0):
             addresses = mxr_valid_addresses()
             if len(addresses) > 0:
@@ -359,9 +386,9 @@ class ConnectionAsync:
         '''Open every endpoint, and report the connection made.'''
         _LOGGER.debug("starting service on " + ", ".join(f"{e.target_ip}:{e.port}" for e in self._endpoints))
         try:
-            arrival = arrival_for(self._selected)
+            arrival = arrival_for(self._selected) if (self._interface is None) else socket.if_nametoindex(self._interface)
             for endpoint in self._endpoints:
-                endpoint.arrival = arrival
+                endpoint.arrival, endpoint.interface = arrival, self._interface
                 await endpoint.start()
         except Exception as e:
             _LOGGER.warning(f"failed to start mx_remote service: {e}")

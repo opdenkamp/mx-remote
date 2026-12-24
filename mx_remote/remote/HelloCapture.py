@@ -59,10 +59,12 @@ class HelloCapture:
     '''A packet socket handing on what arrives at ports, with its source MAC
     address: on one interface, or on every one for None.'''
 
-    def __init__(self, ports:list[int], interface:str|None, taken:Callable[[str, bytes], None]) -> None:
+    def __init__(self, ports:list[int], interface:str|None, taken:Callable[[str, bytes], None],
+                 stopped:Callable[[OSError], None]) -> None:
         self._ports = ports
         self._interface = interface
         self._taken = taken
+        self._stopped = stopped
         self._sock:socket.socket|None = None
         self._loop:asyncio.AbstractEventLoop|None = None
 
@@ -98,6 +100,11 @@ class HelloCapture:
         self._sock.close()
         self._sock = None
 
+    def _interface_exists(self) -> bool:
+        '''Whether the interface the socket is bound to is still there. One
+        created anew under the same name is another.'''
+        return (self._sock is not None) and bool(self._sock.getsockname()[0])
+
     def _read(self) -> None:
         for _ in range(_READS_PER_WAKE):
             if (self._sock is None):
@@ -107,12 +114,13 @@ class HelloCapture:
             except (BlockingIOError, InterruptedError):
                 return
             except OSError as e:
-                if (e.errno == errno.ENETDOWN):
+                if (e.errno == errno.ENETDOWN) and self._interface_exists():
                     # Capturing goes on once the interface is up again.
                     _LOGGER.debug('the interface hellos are captured on went down')
                     return
                 _LOGGER.warning(f'capturing hello MAC addresses stopped: {e}')
                 self.close()
+                self._stopped(e)
                 return
             if ((got := udp_payload(frame, self._ports)) is not None):
                 try:

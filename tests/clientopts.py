@@ -10,7 +10,8 @@ What needs real sockets runs in a network namespace of its own, on virtual links
 that reach nothing outside it. It is skipped where one cannot be made.
 '''
 
-import asyncio, os, shutil, socket, struct, subprocess, sys, logging
+import asyncio, errno, os, shutil, socket, struct, subprocess, sys, logging
+from types import SimpleNamespace
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 logging.disable(logging.CRITICAL)
@@ -173,6 +174,25 @@ def offline():
     except AttributeError:
         asyncio.run(refused(OSError, 'Linux', capture_hello_mac=True, target_ip='127.0.0.1', port=18841,
                             local_ip='127.0.0.1'))
+    # Without an address, only on Linux and without a proxy.
+    from mx_remote.remote import Remote as module
+    was = module.interface_address, module.sys
+    def none_held(name):
+        raise OSError(errno.EADDRNOTAVAIL, f'interface {name} has no IPv4 address')
+    try:
+        module.interface_address = none_held
+        for platform, proxy, taken in (('linux', None, True), ('darwin', None, False), ('linux', object(), False)):
+            module.sys = SimpleNamespace(platform=platform)
+            mx = client(open_connection=False, local_ip='192.0.2.1')
+            mx._proxy = proxy
+            try:
+                mx._look_up_interface('vlan5')
+                assert taken and (mx.local_ip, mx.unaddressed_interface) == (None, 'vlan5'), (platform, proxy)
+            except OSError as e:
+                assert not taken and e.errno == errno.EADDRNOTAVAIL, (platform, proxy, e)
+                assert mx.local_ip == '192.0.2.1' and mx.unaddressed_interface is None
+    finally:
+        module.interface_address, module.sys = was
     print('refusals    : a name or privilege that is missing, before any socket is open')
 
 # ---------------------------------------------------------------- on real links
@@ -189,7 +209,7 @@ async def on_links():
     ip('addr', 'add', '198.51.100.1/24', 'brd', '+', 'dev', 'uplink0')
     ip('addr', 'add', '192.0.2.1/24', 'brd', '+', 'dev', 'mesh0')
     far = {}
-    for name in ('far0', 'far1'):
+    for name in ('far0', 'far1', 'far2'):
         far[name] = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0003))
         far[name].bind((name, 0x0003))
         far[name].setblocking(False)
@@ -205,6 +225,7 @@ async def on_links():
                 return out
             if (kind != 4) and ((got := udp_payload(frame, [8811, 8812])) is not None) \
                     and (got[1][20:22] == b'\0\0'):
+                assert frame[22] == 64, f'sent with a TTL of {frame[22]}'
                 out.add((socket.inet_ntoa(frame[26:30]), socket.inet_ntoa(frame[30:34]), got[1][4:20]))
 
     async def until(what, why):
@@ -280,13 +301,24 @@ async def on_links():
     assert mx._capture is not before and before._sock is None, 'the capture was not reopened'
     assert {e.target_ip for e in mx.conn.endpoints} == {'224.8.8.8', '203.0.113.255'}
     # One that fails leaves the connection as it was.
-    ip('addr', 'del', '203.0.113.1/24', 'dev', 'mesh0')
+    ip('link', 'set', 'mesh0', 'down')
+    ip('link', 'set', 'mesh0', 'name', 'moved0')
     try:
         await mx.update_config(local_ip='198.51.100.8')
-        raise AssertionError('an interface without an address was taken')
+        raise AssertionError('an interface that is gone was taken')
     except OSError as e:
-        assert 'has no IPv4 address' in str(e), e
+        assert 'no interface is named' in str(e), e
     assert mx.conn.is_open and mx._capture is not None and mx.local_ip == '203.0.113.1', mx.local_ip
+    ip('link', 'set', 'moved0', 'name', 'mesh0')
+    ip('link', 'set', 'mesh0', 'up')
+    # One that lost its address goes on without, and takes a new one later.
+    ip('addr', 'flush', 'dev', 'mesh0')
+    await mx.update_config(local_ip='198.51.100.8')
+    assert mx.local_ip is None and [e.target_ip for e in mx.conn.endpoints] == ['224.8.8.8', '255.255.255.255']
+    ip('addr', 'add', '192.0.2.1/24', 'brd', '+', 'dev', 'mesh0')
+    await mx.update_config(local_ip='198.51.100.9')
+    assert mx.local_ip == '192.0.2.1' and mx.unaddressed_interface is None
+    assert [e.target_ip for e in mx.conn.endpoints] == ['224.8.8.8', '192.0.2.255']
     capture = mx._capture
     await mx.close()
     assert capture._sock is None and mx._capture is None, 'the capture outlived the client'
@@ -300,20 +332,67 @@ async def on_links():
     assert unit() is None and not mx._hello_macs
     await mx.close()
 
-    mx = client(interface='bare0')
+    # An interface without an address: it sends there alone, by both endpoints,
+    # and takes the group's traffic and broadcasts for every network.
+    stopped = []
+    class Events(mx_remote.MxrCallbacks):
+        def on_hello_capture_stopped(self, error):
+            stopped.append(error)
+    mx = client(interface='bare0', local_ip='198.51.100.1', capture_hello_mac=True, callbacks=Events())
+    heard('far0'), heard('far1')
+    await mx.start_async()
+    assert (mx.local_ip, mx.unaddressed_interface, mx._serving_ip) == (None, 'bare0', '127.0.0.1')
+    assert mx.conn.local_ip is None, 'the address of another interface'
+    bare = set()
+    def sent():
+        bare.update(heard('far2'))
+        return len(bare) >= 2
+    await until(sent, 'nothing sent on an interface without an address')
+    assert {(to, uid) for _, to, uid in bare} == {('224.8.8.8', ME), ('255.255.255.255', ME)}, bare
+    assert not heard('far0') and not heard('far1'), 'sent on another interface'
+    far['far0'].send(ethernet(hello(STRANGER)))
+    far['far1'].send(ethernet(hello(STRANGER), src='198.51.100.2'))
+    for n, dst in enumerate((('224.8.8.8', 8812), ('255.255.255.255', 8811))):
+        uid = bytes([0x61 + n]) * 16
+        far['far2'].send(ethernet(hello(uid), dst=dst))
+        await until(lambda: (unit(uid) is not None) and (unit(uid).hello_mac == MAC_TEXT), f'not heard by {dst}')
+    assert unit(STRANGER) is None, 'heard from another interface'
+
+    # A preview joins its group there too.
+    from mx_remote.remote.Preview import _Receiver, open_group_socket
+    opened = []
+    def open_socket(*args):
+        opened.append(args)
+        raise OSError('far enough')
+    receiver = SimpleNamespace(_leave=lambda: None, device='unit', hub=SimpleNamespace(remote=mx, open_socket=open_socket))
+    await _Receiver._join(receiver, ('239.1.1.1', 18850))
+    assert opened == [('239.1.1.1', None, 18850, 'bare0')], opened
+    preview = open_group_socket(*opened[0])
     try:
-        await mx.start_async()
-        raise AssertionError('an interface without an address started')
-    except OSError as e:
-        assert 'has no IPv4 address' in str(e), e
+        far['far0'].send(ethernet(b'other', dst=('239.1.1.1', 18850)))
+        far['far2'].send(ethernet(b'image', dst=('239.1.1.1', 18850)))
+        await asyncio.sleep(0.05)
+        assert preview.recv(100) == b'image', 'the group on another interface'
+    finally:
+        preview.close()
+
+    # Its interface goes away: the capture says so.
+    capture = mx._capture
+    ip('link', 'del', 'far2')
+    await until(lambda: stopped, 'a capture that stopped said nothing')
+    assert len(stopped) == 1 and isinstance(stopped[0], OSError) and mx._capture is None, stopped
+    assert capture._sock is None, 'a stopped capture kept its socket'
+    await mx.close()
+    assert len(stopped) == 1, stopped
+
     from mx_remote.remote.ConnectionAsync import interface_address
-    ip('addr', 'add', '127.9.9.9/8', 'dev', 'bare0')
-    assert interface_address('bare0') == '127.9.9.9' and interface_address('lo') == '127.0.0.1'
-    ip('addr', 'add', '192.0.2.77/24', 'dev', 'bare0')
-    assert interface_address('bare0') == '192.0.2.77', 'a loopback address before another'
+    ip('addr', 'del', '198.51.100.1/24', 'dev', 'uplink0')
+    ip('addr', 'add', '127.9.9.9/8', 'dev', 'uplink0')
+    assert interface_address('uplink0') == '127.9.9.9' and interface_address('lo') == '127.0.0.1'
+    ip('addr', 'add', '192.0.2.77/24', 'dev', 'uplink0')
+    assert interface_address('uplink0') == '192.0.2.77', 'a loopback address before another'
     # A start that fails later closes the capture again.
     mx = client(interface='uplink0', capture_hello_mac=True)
-    ip('link', 'del', 'far2')
     mx._connection_was, mx._connection = mx._connection, lambda: broken(mx._connection_was())
     try:
         await mx.start_async()

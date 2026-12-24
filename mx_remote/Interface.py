@@ -5833,6 +5833,12 @@ class MxrCallbacks:
         Remote.proxy_pair(). '''
         pass
 
+    def on_hello_capture_stopped(self, error:OSError) -> None:
+        ''' called when Remote(capture_hello_mac=True) stopped capturing, as
+        when its interface was removed: Device.hello_mac no longer changes.
+        update_config() starts it again with a changed connection. '''
+        pass
+
     def on_proxy_join_status(self, status:'ProxyStatus', lease:int|None) -> None:
         ''' called, with Remote(proxy=...), on every answer a join gets from
         the controller, when the session ends without one, and when the

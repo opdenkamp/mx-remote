@@ -66,13 +66,19 @@ On Linux, the interface `local_ip` selects is the only one datagrams are taken
 from, so a device reachable only by another interface stays unknown, and
 starting fails when no interface holds the address. Elsewhere, broadcasts on
 every interface still arrive. `interface` selects one by name and takes
-precedence over `local_ip`. Starting fails when it does not exist or has no IPv4
-address; a later change of its address is followed only when `update_config()`
-reopens the connection.
+precedence over `local_ip`. Starting fails when it does not exist; a later change
+of its address is followed only when `update_config()` reopens the connection.
+
+On Linux, the interface may have no IPv4 address, as a tagged VLAN often has
+not. The client then sends to the group and to 255.255.255.255 there, and takes
+the group's traffic alone: the host knows no broadcast address of that subnet.
+`local_ip` is None, units cannot fetch overlay logos from this client, and
+`proxy` does not work. On other systems starting fails.
 
 On Linux and with `CAP_NET_RAW`, `capture_hello_mac=True` reads the source MAC
 address of each hello, which `Device.hello_mac` then holds. Starting fails
-without either, before any other socket is opened.
+without either, before any other socket is opened. `on_hello_capture_stopped`
+tells when it stops while running.
 
 Each frame leaves by the endpoints a unit picks for it:
 

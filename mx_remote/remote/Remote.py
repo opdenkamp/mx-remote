@@ -15,10 +15,12 @@ import aiofiles
 import aiohttp
 from collections import deque
 from dataclasses import replace as dataclass_replace
+import errno
 import os
 from pathlib import Path
 import random
 import socket
+import sys
 import time
 import warnings
 from datetime import datetime, timezone
@@ -360,8 +362,10 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
         :param interface: the network interface to use, by name, in place of
             local_ip, which it takes precedence over. Its address is looked up
             when starting, and again when update_config() reopens the
-            connection; starting fails when it does not exist or has no IPv4
-            address
+            connection; starting fails when it does not exist. On Linux one
+            without an IPv4 address, such as a tagged VLAN, works too, but only
+            the multicast units send is taken there, and not with proxy.
+            Elsewhere starting fails
         :param announce_uid: the uid of the hello on announce_interfaces, this
             client's own when None. A unit that heard this client on the mesh
             and then moves to such an interface keeps its record of it for as
@@ -398,6 +402,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
                 raise ValueError("announce_uid is all zero")
         self._announce_uid = announce_uid
         self._interface = interface
+        self._unaddressed:str|None = None
         self._capture_hello_mac = capture_hello_mac
         self._capture:HelloCapture|None = None
         # The MAC address of a hello captured before its sender registered, and
@@ -484,7 +489,8 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
         a unit has.'''
         if (self._proxy is not None):
             return ProxyConnection(callbacks=self, config=self._proxy, local_ip=self._local_ip)
-        return ConnectionAsync(callbacks=self, local_ip=self._local_ip, target_ip=self._target_ip, port=self._port)
+        return ConnectionAsync(callbacks=self, local_ip=self._local_ip, target_ip=self._target_ip, port=self._port,
+                               interface=self._unaddressed)
 
     @property
     def proxy(self) -> ProxyLink|None:
@@ -639,8 +645,33 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
         '''Take the address the interface selected by name has now, on a
         connection yet to be opened.'''
         if (self._interface is not None):
-            self._local_ip = interface_address(self._interface)
+            self._look_up_interface(self._interface)
             self.conn = self._connection()
+
+    def _look_up_interface(self, name:str) -> None:
+        '''Take the address the interface has now, or none where one without can
+        be used: on Linux, and not to reach a driver proxy, which takes
+        unicast.'''
+        try:
+            address = interface_address(name)
+        except OSError as e:
+            if (e.errno != errno.EADDRNOTAVAIL) or (self._proxy is not None) or not sys.platform.startswith('linux'):
+                raise
+            _LOGGER.info(f"{e.strerror}: using it for multicast and 255.255.255.255 alone")
+            self._local_ip, self._unaddressed = None, name
+            return
+        self._local_ip, self._unaddressed = address, None
+
+    @property
+    def unaddressed_interface(self) -> str|None:
+        '''The interface in use, by name, when it has no IPv4 address.'''
+        return self._unaddressed
+
+    @property
+    def _serving_ip(self) -> str:
+        '''The address to serve images on. No unit can reach one on an interface
+        without an address, and other networks are not to.'''
+        return self._local_ip or ('0.0.0.0' if (self._unaddressed is None) else '127.0.0.1')
 
     def _open_capture(self) -> None:
         '''Capture hellos on the interface and ports of the connection.'''
@@ -650,9 +681,13 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
         name = self._interface
         if (name is None) and ((index := arrival_for(self._local_ip)) is not None):
             name = socket.if_indextoname(index)
-        capture = HelloCapture([e.port for e in self.conn.endpoints], name, self._on_hello_captured)
+        capture = HelloCapture([e.port for e in self.conn.endpoints], name, self._on_hello_captured, self._on_capture_stopped)
         capture.open()
         self._capture = capture
+
+    def _on_capture_stopped(self, error:OSError) -> None:
+        self._capture = None
+        self.callbacks.on_hello_capture_stopped(error)
 
     def _close_capture(self) -> None:
         if (self._capture is not None):
@@ -897,7 +932,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
                     self._local_ip = local_ip
             if changed:
                 if (self._interface is not None):
-                    self._local_ip = interface_address(self._interface)
+                    self._look_up_interface(self._interface)
                 if (self.conn is not None):
                     _LOGGER.debug(f"closing connection")
                     self.conn.close()
@@ -912,8 +947,8 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
                 await self.conn.start_srv()
                 self._unit_moved()
                 # The sync units hold names the port, which the move keeps.
-                await self._logos.move_to(self._local_ip or '0.0.0.0')
-                await self._move_preview_servers(self._local_ip or '0.0.0.0')
+                await self._logos.move_to(self._serving_ip)
+                await self._move_preview_servers(self._serving_ip)
                 self._previews.rejoin()
 
     def has_completed_devices(self) -> bool:
@@ -2476,7 +2511,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
         http_port = 0
         if (content.images is not None):
             try:
-                await self._logos.start(self._local_ip or '0.0.0.0', self._logo_port or 0)
+                await self._logos.start(self._serving_ip, self._logo_port or 0)
             except OSError as e:
                 _LOGGER.warning(f"not {what} an overlay sync: the logo server did not start: {e}")
                 await self.clear_osd_sync()
@@ -2635,7 +2670,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
         if (content.images is not None):
             server = LogoServer()
             try:
-                await server.start(self._local_ip or '0.0.0.0', 0)
+                await server.start(self._serving_ip, 0)
             except OSError as e:
                 _LOGGER.warning(f"not sending an overlay preview to {device}: the logo server did not start: {e}")
                 return None

@@ -61,6 +61,7 @@ Available callback methods:
 | `on_proxy_found` | a OneIP controller's driver proxy was found, by its hello and `PROXY ANNOUNCE` |
 | `on_proxy_controller_changed` | a device became a driver proxy, or stopped announcing as one |
 | `on_proxy_pair_status` | with `Remote(proxy=...)`: pairing with the controller changed, with both fingerprints |
+| `on_hello_capture_stopped` | with `Remote(capture_hello_mac=True)`: capturing failed while running, and `Device.hello_mac` no longer changes |
 | `on_proxy_join_status` | with `Remote(proxy=...)`: a join was answered, the session ended, or the controller's ANNOUNCE cannot be taken |
 | `on_proxy_mesh_preset` | with `Remote(proxy=...)`: the mesh's network preset or its AES67 export outputs changed, or the controller has no preset |
 | `on_auth` | with `Remote(auth=...)`: frame authentication reported an event (`mx_remote.auth.engine`) |

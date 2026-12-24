@@ -42,7 +42,7 @@ from ..proto.FrameProxy import ProxyPreviewKey
 from ..proto.FrameV2IPPrivacy import FrameV2IPPrivacy
 from ..proto.RtpJpeg import JpegFrame, RtpJpegAssembler
 from ..Interface import DeviceBase, MxrDeviceUid, OneIPPrivacy
-from .ConnectionAsync import is_posix_os
+from .ConnectionAsync import is_posix_os, join_by_index
 
 if TYPE_CHECKING:
     from ..auth.preview import PreviewCipher
@@ -146,9 +146,9 @@ class _Socket(asyncio.DatagramProtocol):
         if (self.transport is not None):
             self.transport.close()
 
-def open_group_socket(group:str, local_ip:str|None, port:int=ONEIP_PREVIEW_PORT) -> socket.socket:
+def open_group_socket(group:str, local_ip:str|None, port:int=ONEIP_PREVIEW_PORT, interface:str|None=None) -> socket.socket:
     '''A socket joined to group on local_ip, every interface's default when
-    None, and bound to port.'''
+    None, or on the interface named, and bound to port.'''
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
     try:
         # Another receiver of the group, in this process or another, or one
@@ -159,8 +159,11 @@ def open_group_socket(group:str, local_ip:str|None, port:int=ONEIP_PREVIEW_PORT)
         except OSError:
             pass
         sock.bind((group if is_posix_os() else '0.0.0.0', port))
-        sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
-                        socket.inet_aton(group) + socket.inet_aton(local_ip or '0.0.0.0'))
+        if (interface is not None):
+            join_by_index(sock, group, socket.if_nametoindex(interface))
+        else:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                            socket.inet_aton(group) + socket.inet_aton(local_ip or '0.0.0.0'))
         sock.setblocking(False)
     except BaseException:
         sock.close()
@@ -340,7 +343,11 @@ class _Receiver:
             return
         group, port = target
         try:
-            sock = self.hub.open_socket(group, self.hub.remote.local_ip, port)
+            remote = self.hub.remote
+            if ((name := remote.unaddressed_interface) is not None):
+                sock = self.hub.open_socket(group, None, port, name)
+            else:
+                sock = self.hub.open_socket(group, remote.local_ip, port)
         except OSError as e:
             _LOGGER.warning(f"not receiving the live preview of {self.device}: joining {group} failed: {e}")
             return
