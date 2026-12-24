@@ -380,10 +380,12 @@ if sys.platform.startswith('linux'):
 # --- an interface only announced on gets the hellos, less what invites action
 from mx_remote.remote.Remote import announced_only
 from mx_remote.remote.ConnectionAsync import Announcer
-kept = (DeviceFeature.CONFIG_INITIALISED | DeviceFeature.MESH | DeviceFeature.MESH_MEMBER
-        | DeviceFeature.SETUP_COMPLETED | DeviceFeature.STATUS_MCAST_FAULT)
-for invites in (DeviceFeature.MANAGER, DeviceFeature.MESH_MASTER, DeviceFeature.OSD_SYNC):
-    assert announced_only(kept | invites) == kept, f'{invites!r} kept'
+D = DeviceFeature
+left_out = (D.MANAGER, D.MESH_MASTER, D.OSD_SYNC, D.ONEIP_SOURCE, D.ONEIP_SINK, D.VIDEO_ROUTING, D.STATUS_MCAST_FAULT,
+            D.MESH, D.SETUP_COMPLETED, D.BOOT_BIT, D.STATUS_UPGRADING, D.STATUS_NOTIFY, D.STATUS_WARNING,
+            D.STATUS_ERROR, D.STATUS_CRASHED)
+for bit in (DeviceFeature(1 << n) for n in range(32)):
+    assert announced_only(bit) == (DeviceFeature(0) if (bit in left_out) else bit), repr(bit)
 # An interface without an address is sent nothing, and that is no error: it is
 # how an interface waiting on DHCP looks.
 absent = Announcer('mxr-absent0')

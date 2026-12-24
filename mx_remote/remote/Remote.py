@@ -136,7 +136,8 @@ takes a CHALLENGE answered in each direction.'''
 
 def announced_only(features:DeviceFeature) -> DeviceFeature:
     """The features of the hello on an interface this client only announces
-    itself on: its own, less each that invites a unit there to act on it.
+    itself on: its own, less each that invites a unit there to act on it, and
+    each that tells how this client or its mesh is doing.
 
     - MANAGER: a unit takes a promotion to controller from a manager, as from
       its own controller.
@@ -146,11 +147,21 @@ def announced_only(features:DeviceFeature) -> DeviceFeature:
 
     - ONEIP_SOURCE, ONEIP_SINK and VIDEO_ROUTING: a OneIP unit's, which a
       controller there would route.
+    - STATUS_MCAST_FAULT: a unit repeats its normal traffic by broadcast while
+      any device it knows has it, of its mesh or not, and this client takes
+      nothing in there.
+    - MESH, SETUP_COMPLETED, BOOT_BIT, STATUS_UPGRADING and the notify, warning,
+      error and crashed statuses: they tell how this client and its mesh are
+      doing, to units outside it.
 
     MESH_MEMBER stays: without it a unit takes this client for a unit free to
-    join its mesh."""
+    join its mesh. So do STATUS_REBOOTING and BOOTING, for which a unit waits
+    while this client restarts."""
     return features & ~(DeviceFeature.MANAGER | DeviceFeature.MESH_MASTER | DeviceFeature.OSD_SYNC
-                        | DeviceFeature.ONEIP_SOURCE | DeviceFeature.ONEIP_SINK | DeviceFeature.VIDEO_ROUTING)
+                        | DeviceFeature.ONEIP_SOURCE | DeviceFeature.ONEIP_SINK | DeviceFeature.VIDEO_ROUTING
+                        | DeviceFeature.STATUS_MCAST_FAULT | DeviceFeature.MESH | DeviceFeature.SETUP_COMPLETED
+                        | DeviceFeature.BOOT_BIT | DeviceFeature.STATUS_UPGRADING | DeviceFeature.STATUS_NOTIFY
+                        | DeviceFeature.STATUS_WARNING | DeviceFeature.STATUS_ERROR | DeviceFeature.STATUS_CRASHED)
 
 MCAST_FAULT_GRACE = 60.0
 '''How long a peer is heard before it counts towards a multicast fault, in
@@ -298,7 +309,8 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
             announces itself on: each hello goes there to both endpoints a unit
             has, from a socket that is never read, so nothing arriving there is
             taken. The hello there leaves out what invites a unit to act on
-            this client: MANAGER, MESH_MASTER and OSD_SYNC. A dedicated
+            this client, as MANAGER, MESH_MASTER and OSD_SYNC do, and what
+            describes the mesh it is in. A dedicated
             controller's CONTROLLER_STATE hello does not go there: a unit
             hearing it takes this controller as online and refuses every other
             controller's promotion, though this client can never answer it

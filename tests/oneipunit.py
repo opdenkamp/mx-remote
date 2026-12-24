@@ -249,7 +249,7 @@ def hello_features():
         assert alone(unit=unit).features() == base | bits, unit
         assert member(unit=unit).features() == base | bits | D.MESH | D.MESH_MEMBER, unit
     assert D.MANAGER not in alone().features()
-    assert announced_only(member().features()) == base | D.MESH | D.MESH_MEMBER
+    assert announced_only(member().features()) == base | D.MESH_MEMBER
     c = alone()
     c.mx.set_setup_completed(True)
     assert D.SETUP_COMPLETED in c.features(), 'a unit hid the setup the application completed'

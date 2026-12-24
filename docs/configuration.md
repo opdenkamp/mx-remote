@@ -48,8 +48,10 @@ The socket is rebound when that address changes and skipped while there is
 none, as on a DHCP uplink; nothing arriving there is taken. The hello there
 leaves out `MANAGER` (a unit takes a promotion to controller from a manager),
 `MESH_MASTER` (a unit joining a mesh joins it) and `OSD_SYNC` (a source syncs
-every device with it, in any mesh). `MESH_MEMBER` stays, so no unit takes the
-client for one free to join.
+every device with it, in any mesh). It also leaves out `STATUS_MCAST_FAULT`,
+for which every unit hearing it repeats its traffic by broadcast, and what tells how the
+client and its mesh are doing, such as `SETUP_COMPLETED` and the error status.
+`MESH_MEMBER` stays, so no unit takes the client for one free to join.
 
 A unit that heard the client on the mesh and then moves to an interface it only
 announces on keeps its record of the client while it hears the same uid there.
