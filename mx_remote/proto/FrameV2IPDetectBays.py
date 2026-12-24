@@ -23,8 +23,9 @@ class FrameV2IPDetectBays(FrameBase):
         return FrameBase.construct_base(mxr=mxr, opcode=0x21)
 
     def process(self) -> None:
-        '''No-op: the firmware handler for this opcode has an empty body.'''
-        pass
+        '''Report the request.'''
+        if ((dev := self.remote_device) is not None):
+            self.mxr.callbacks.on_detect_bays_requested(dev)
 
     def __str__(self) -> str:
         return f"{self.remote_device} requested OneIP bay detection"

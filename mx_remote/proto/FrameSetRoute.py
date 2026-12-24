@@ -16,6 +16,16 @@ ROUTE_REQUEST_SIZE = 21
 PORT_NOT_ROUTED = 0xFFFE
 '''The source port a routing request names to route nothing.'''
 
+def report_route_request(frame:FrameBase, audio_only:bool) -> None:
+    '''Hand a routing request of either opcode to the callbacks, unless it is
+    one no unit takes.'''
+    if (len(frame.payload or b'') < ROUTE_REQUEST_SIZE) or ((dev := frame.remote_device) is None):
+        return
+    sink, source = frame.payload_u16(16), frame.payload_u16(18)
+    if (sink is not None) and (source is not None):
+        frame.mxr.callbacks.on_set_route_requested(dev, frame.payload_str(0, 16) or '', sink, source,
+                                                   not audio_only and bool(frame.payload_flag(20)), audio_only)
+
 class FrameSetRoute(FrameBase):
     '''Routing change request payload: mxr_routing_change_request.
 
@@ -23,7 +33,7 @@ class FrameSetRoute(FrameBase):
         0..16   mxr_serial   serial      ASCII serial, NUL-padded
         16..18  mbay_port_id sink_bay    output bay to switch
         18..20  mbay_port_id source_bay  source bay to use
-        20..21  uint8_t      no_power_on 1 = skip power-on commands
+        20..21  uint8_t      no_power_on not 0 = skip power-on commands
 
     Same struct as the audio routing request (0x13) with the trailing byte
     added, so the two must agree on their bay widths. A unit takes either only
@@ -52,7 +62,11 @@ class FrameSetRoute(FrameBase):
 
     @cached_property
     def no_power_on(self) -> bool | None:
-        return self.payload_bool(20)
+        return self.payload_flag(20)
+
+    def process(self) -> None:
+        '''Report the request. The route it makes arrives as MX_ROUTE (0x08).'''
+        report_route_request(self, audio_only=False)
 
     def __str__(self) -> str:
         return f"set route on {self.serial}: sink={self.sink_bay} source={self.source_bay} no_power_on={self.no_power_on}"

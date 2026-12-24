@@ -256,6 +256,11 @@ device.config_initialised  # False if the device broadcasts config blocks built 
                            # uninitialised memory; scaling, bay 0 addresses and the
                            # rc target padding are unreliable from it
 device.temperatures    # dict of temperature sensor readings
+device.topology        # the devices learnt on its network ports (TopologyEntry), or None
+device.system_status   # its last SystemStatus, a code and a text, or None
+device.installer_id    # the installer id it last sent the mesh, or None
+device.setup_done      # whether it told the mesh its setup is completed, None before;
+                       # DeviceFeature.SETUP_COMPLETED in features is its own announcement
 
 # device type checks
 device.is_oneip             # Pulse-Eight OneIP HDMI-over-IP device
@@ -292,7 +297,8 @@ bay.is_hdmi          # True if HDMI
 bay.is_audio         # True if audio-only
 bay.is_hdbaset       # True if HDBaseT
 bay.signal_detected  # video/audio signal present
-bay.power_status     # PowerStatus enum (ON, OFF, UNKNOWN)
+bay.power_status     # PowerStatus enum (ON, OFF, UNKNOWN), at once after power_on()
+bay.power_transition # ON or OFF while the display is still switching, or None
 bay.faulty           # fault detected
 bay.hidden           # hidden from UI
 bay.online           # device is online

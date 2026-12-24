@@ -8,7 +8,7 @@
 
 from functools import cached_property
 from .FrameBase import FrameBase
-from .FrameSetRoute import ROUTE_REQUEST_SIZE
+from .FrameSetRoute import ROUTE_REQUEST_SIZE, report_route_request
 from ..Interface import BayBase, DeviceBase
 
 # mxr_audio_routing_change_request wire layout:
@@ -61,8 +61,8 @@ class FrameAudioSetRoute(FrameBase):
         return self.payload_bay(device=self.target_device, idx=18, u16=True)
 
     def process(self) -> None:
-        '''No-op: the resulting route arrives separately as MX_ROUTE (0x08).'''
-        pass
+        '''Report the request. The route it makes arrives as MX_ROUTE (0x08).'''
+        report_route_request(self, audio_only=True)
 
     def __str__(self) -> str:
         target = self.target_device if (self.target_device is not None) else self.target_serial

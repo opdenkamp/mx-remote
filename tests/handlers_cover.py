@@ -23,6 +23,8 @@ import mx_remote
 from mx_remote.Uid import MxrDeviceUid
 from mx_remote.proto.Factory import create_mxr_frame, process_mxr_frame
 from mx_remote.Interface import PowerStatus, BayFeaturesMask
+from mx_remote.proto.FrameEDID import EdidReport
+from mx_remote.proto.FrameNetworkStatus import UtpCableStatusImpl
 
 UID = bytes(range(1, 17))
 PEER = bytes(range(60, 76))
@@ -79,15 +81,16 @@ vs = out.volume_status
 assert vs.volume_left == 55 and vs.volume_right == 56, vs
 print('0x14 setvol : bay volume %s/%s' % (vs.volume_left, vs.volume_right))
 
-# ---- 0x0F / 0x10 VOLUME UP and DOWN: handlers are deliberate no-ops - the
-#      step is applied by whatever drives them - so assert the decode instead
+# ---- 0x0F / 0x10 VOLUME UP and DOWN: a press leaves the volume to the bay's own
+#      report, so assert the decode
 f = decode(0x0F, bytes([out.port]))
 assert f.bay is not None and f.bay.port == out.port, f.bay
-f.process()                                            # documented no-op, must not raise
+f.process()
 g = decode(0x10, bytes([out.port]))
 assert g.bay is not None and g.bay.port == out.port, g.bay
 g.process()
-print('0x0F/0x10   : bay decoded, handlers are no-ops by design')
+assert (out.volume_status.volume_left, out.volume_status.volume_right) == (55, 56), out.volume_status
+print('0x0F/0x10   : bay decoded, the volume left alone')
 
 # ---- 0x05 POWER_CHANGE
 rx(0x05, bytes([out.port, 1]))
@@ -96,10 +99,79 @@ rx(0x05, bytes([out.port, 0]))
 assert out.power_status == PowerStatus.OFF, out.power_status
 print('0x05 power  : ON then OFF applied to the bay')
 
+# ---- Flags a unit tests for truth: any value but 0 is true
+for value in (1, 2, 0x80, 0xFF):
+    rx(0x05, bytes([out.port, 0]))
+    rx(0x05, bytes([out.port, value]))
+    assert out.powered_on, value
+    rx(0x04, bytes([out.port, 0]))
+    assert out.hpd_detected is False, value
+    rx(0x04, bytes([out.port, value]))
+    assert out.hpd_detected is True, value
+    rx(0x06, bytes([inp.port, 0]))
+    assert inp.signal_detected is False, value
+    rx(0x06, bytes([inp.port, value]))
+    assert inp.signal_detected is True, value
+    assert decode(0x07, bytes([value]) + bytes(256)).port == 'Output', value
+    assert decode(0x07, UID + bytes([value])).port == 'Output', value
+    assert decode(0x08, struct.pack('<HHHBH', out.port, 0, 0, value, 0)).scrambled is True, value
+    assert decode(0x09, bytes(20) + bytes([value])).no_power_on is True, value
+    assert UtpCableStatusImpl(bytes([value]) + bytes(11)).polarity is True, value
+assert decode(0x07, bytes(257)).port == 'Input'
+assert decode(0x07, UID + bytes(1)).port == 'Input'
+assert decode(0x08, struct.pack('<HHHBH', out.port, 0, 0, 0, 0)).scrambled is False
+assert decode(0x09, bytes(21)).no_power_on is False
+assert UtpCableStatusImpl(bytes(12)).polarity is False
+# A frame that ends before its flag changes nothing.
+rx(0x05, bytes([out.port]))
+rx(0x04, bytes([out.port]))
+rx(0x06, bytes([inp.port]))
+assert out.powered_on and out.hpd_detected and inp.signal_detected, 'a frame without its flag was applied'
+# Power saving is compared with 1.
+assert [decode(0x41, bytes([v])).enable for v in (0, 1, 2)] == [False, True, False]
+rx(0x05, bytes([out.port, 0]))
+print('flags       : any value but 0 is true, a missing one changes nothing')
+
+# ---- 0x07 EDID: a request and a reply, told apart by length
+first, second = bytes([0x11]) * 256, bytes([0x22]) * 256
+for size in (17, 256):
+    f = decode(0x07, (UID + bytes([1]) + bytes(256))[:size])
+    assert f.is_request and f.target_uid.byte_value == UID and f.port == 'Output' and f.records == [], size
+    assert 'request' in str(f), str(f)
+f = decode(0x07, bytes([0]) + first)
+assert (f.is_request, f.target_uid, f.port, f.records) == (False, None, 'Input', [EdidReport(False, first)]), f.records
+for tail in (0, 1, 256):
+    f = decode(0x07, bytes([0]) + first + bytes([1]) + second + bytes([0x33]) * tail)
+    assert f.records == [EdidReport(False, first), EdidReport(True, second)], tail
+assert str(f) == 'EDID data Input, Output', str(f)
+for size in (0, 1, 16):
+    f = decode(0x07, UID[:size])
+    assert (f.is_request, f.target_uid, f.port, f.records) == (False, None, None, []), size
+    str(f)
+print('0x07 edid   : request, one record and two told apart by length')
+
 # ---- 0x06 SIGNAL_STATUS: detected flag and the description string
 rx(0x06, bytes([inp.port, 1]) + b'1920x1080p60\x00')
 assert inp.signal_detected is True, inp.signal_detected
 assert '1920x1080' in inp.signal_type, inp.signal_type
+# Released: the text runs to the end of the frame. An audio input sends none.
+rx(0x06, bytes([inp.port, 0]) + b'no signal')
+assert inp.signal_detected is False and inp.signal_type == 'no signal', inp.signal_type
+rx(0x06, bytes([inp.port, 1]) + b'1920x1080p50')
+assert inp.signal_detected is True and inp.signal_type == '1920x1080p50', inp.signal_type
+rx(0x06, bytes([inp.port, 0]))
+assert inp.signal_detected is False and inp.signal_type == '1920x1080p50', inp.signal_type
+rx(0x06, bytes([inp.port, 1]) + b'1920x1080p60')
+# An output's flag is never a signal: hot-plug behind a NUL, nothing without.
+for held in (False, True):
+    out.signal_detected = held
+    rx(0x04, bytes([out.port, int(held)]))
+    rx(0x06, bytes([out.port, int(not held)]) + b'720p%d' % held)
+    assert (out.signal_detected, out.hpd_detected) == (held, held), held
+    assert out.signal_type == '720p%d' % held, out.signal_type
+    rx(0x06, bytes([out.port, int(not held)]) + b'576p%d' % held + bytes([0, 0x10, 0x20]))
+    assert (out.signal_detected, out.hpd_detected) == (held, not held), held
+    assert out.signal_type == '576p%d' % held, out.signal_type
 print('0x06 signal : detected=%s type=%r' % (inp.signal_detected, inp.signal_type))
 
 # ---- 0x15 SYS_TEMPERATURE
@@ -113,7 +185,12 @@ rx(0x27, UID + struct.pack('<H', inp.port) + bytes([1]) + bytes(5), uid=MGR)
 assert inp.hidden is True, inp.hidden
 rx(0x27, UID + struct.pack('<H', inp.port) + bytes([0]) + bytes(5), uid=MGR)
 assert inp.hidden is False, inp.hidden
-print('0x27 hide   : hidden set then cleared')
+for value in (2, 0xFF):
+    rx(0x27, UID + struct.pack('<H', inp.port) + bytes([value]) + bytes(5), uid=MGR)
+    assert inp.hidden, value
+    rx(0x27, UID + struct.pack('<H', inp.port) + bytes([0]) + bytes(5), uid=MGR)
+    assert not inp.hidden, value
+print('0x27 hide   : hidden set by any value but 0, then cleared')
 
 # ---- 0x04 CONNECT_STATUS
 # on an output the connect flag is HPD; on an input it is signal detection
@@ -159,10 +236,10 @@ print('0x23 cfg2   : page merged, bays %d -> %d' % (before, len(dev.bays)))
 
 # ---- 0x46 SYSTEM_STATUS: uid then a status code
 rx(0x46, UID + struct.pack('<H', 3) + b'Fan failure\0')
-assert dev._sys_message == 'Fan failure', dev._sys_message   # no public accessor beyond status_message
+assert dev.system_status.message == 'Fan failure', dev.system_status
 # a unit reports its system status only about itself
 rx(0x46, PEER + struct.pack('<H', 4) + b'Not this one\0')
-assert dev._sys_message == 'Fan failure', 'a status about another unit was filed under the sender'
+assert dev.system_status.message == 'Fan failure', 'a status about another unit was filed under the sender'
 print('0x46 sysstat: handled, and only about its sender')
 
 # ---- 0x3B MESH_OPERATION: uid, operation, target and parameter

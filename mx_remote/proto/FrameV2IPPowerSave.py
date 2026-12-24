@@ -12,6 +12,7 @@ from ..Interface import MxrDeviceUid, DeviceBase, DeviceRegistry
 from .FrameBase import FrameBase
 
 _OPCODE = 0x41
+_ONE_UNIT_SIZE = 17
 
 class FrameV2IPPowerSave(FrameBase):
     '''A request for OneIP units to enter or leave power save.
@@ -33,8 +34,13 @@ class FrameV2IPPowerSave(FrameBase):
         return FrameBase.construct_base(mxr=mxr, opcode=_OPCODE, payload=bytes([int(suspend)]))
 
     def process(self) -> None:
-        '''No-op; power save state is informational only.'''
-        pass
+        '''Report a request of either length a unit takes.'''
+        size = len(self.payload or b'')
+        if (size not in (1, _ONE_UNIT_SIZE)) or ((dev := self.remote_device) is None):
+            return
+        target = self.target_uid
+        if self.reported_for(target):
+            self.mxr.callbacks.on_power_save_requested(dev, target, bool(self.enable))
 
     @cached_property
     def enable(self) -> bool | None:

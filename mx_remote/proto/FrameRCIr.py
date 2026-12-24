@@ -8,8 +8,9 @@
 
 from functools import cached_property
 from .FrameBase import FrameBase
-from ..Interface import BayBase
+from ..Interface import BayBase, IrCapture, IrSignal
 import logging
+import struct
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -181,6 +182,16 @@ class FrameRCIr(FrameBase):
         if (width == _TIMING_WIDE):
             return pl
         return bytes([b for timing in pl for b in (timing, 0)])
+
+    def process(self) -> None:
+        '''Report a capture that holds a timing.'''
+        nb = self.nb_timings
+        if not nb or ((bay := self.bay) is None):
+            return
+        ticks, last, resolution, frequency, _, repeat, status = struct.unpack_from('<IIHHHHB', self.payload or b'', 4)
+        self.mxr.callbacks.on_ir_captured(bay, IrCapture(timestamp=ticks, last_change=last, signal=IrSignal(
+            timer_resolution=resolution, frequency=frequency, repeat_offset=repeat, status=status,
+            timings=struct.unpack(f'<{nb}H', self.timings))))
 
     def __str__(self) -> str:
         return f"IR key press bay {self.bay} at {self.ir_timestamp} freq {self.frequency} timings {self.nb_timings}"

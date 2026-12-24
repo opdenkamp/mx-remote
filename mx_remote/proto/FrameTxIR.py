@@ -31,7 +31,9 @@ into fields; the timings are exposed as a raw blob.
 
 from functools import cached_property
 from .FrameBase import FrameBase
+from ..Interface import IrSignal, IrTransmitRequest
 from ..Uid import MxrDeviceUid
+import struct
 
 # sizeof(mxr_tx_ir_data), not the offset just past its last field - the struct
 # is 4-aligned because of TMTicks, so 34 rounds up to 36. Taking the timings
@@ -129,6 +131,17 @@ class FrameTxIR(FrameBase):
             return None
         # As many as the request counts: bytes behind them are not timings.
         return self.payload_idx(_TX_IR_HEADER_SIZE, _TX_IR_HEADER_SIZE + (nb * 2))
+
+    def process(self) -> None:
+        '''Report a request its target would send something for.'''
+        p = self.payload or b''
+        if not self.replayable or ((dev := self.remote_device) is None) or ((target := self.target_uid) is None):
+            return
+        mode, bay, ticks, resolution, frequency, nb, repeat, status = struct.unpack_from('<BB2xIHHHHB', p, 16)
+        self.mxr.callbacks.on_ir_transmit_requested(dev, IrTransmitRequest(
+            target=target, local_mode=mode, local_bay=bay, timestamp=ticks,
+            signal=IrSignal(timer_resolution=resolution, frequency=frequency, repeat_offset=repeat, status=status,
+                            timings=struct.unpack_from(f'<{nb}H', p, _TX_IR_HEADER_SIZE))))
 
     def __str__(self) -> str:
         return (f"tx ir target={self.uid_to_user_string(self.target_uid)} "

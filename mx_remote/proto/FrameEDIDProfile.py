@@ -7,7 +7,7 @@
 '''Protocol frame for EDID profile change commands.'''
 
 from .FrameBase import FrameBase
-from ..Interface import DeviceRegistry, DeviceBase, EdidProfile, MxrDeviceUid
+from ..Interface import DeviceRegistry, DeviceBase, EdidProfile, MxrDeviceUid, _wire_enum
 from .Constants import decode_enum
 
 class FrameEDIDProfile(FrameBase):
@@ -43,6 +43,13 @@ class FrameEDIDProfile(FrameBase):
         the distinction matters.
         '''
         return decode_enum(EdidProfile, self.profile_raw)
+
+    def process(self) -> None:
+        '''Report the request. The bay's configuration reports the profile.'''
+        raw, target = self.profile_raw, self.target_uid
+        if ((dev := self.remote_device) is not None) and (raw is not None) and (target is not None) \
+                and self.reported_for(target):
+            self.mxr.callbacks.on_edid_profile_change_requested(dev, target, _wire_enum(EdidProfile, raw))
 
     def __str__(self) -> str:
         # The frame names no bay because it never needs to: the receiver applies it

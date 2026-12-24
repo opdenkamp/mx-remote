@@ -32,13 +32,10 @@ class FrameAudioClip(FrameBase):
         return self.payload_u8(1)
 
     def process(self) -> None:
-        '''No-op: a transient notification with no bay state behind it.
-
-        There is no cached clipping level on a bay to update - the report says
-        clipping happened, not that the bay is now in a clipping state - so this
-        is decoded for visibility rather than folded into the device cache.
-        '''
-        pass
+        '''Report the clipping. Nothing is cached: the report says clipping
+        happened, not that the bay is now in a clipping state.'''
+        if ((bay := self.bay) is not None) and ((clip := self.clip) is not None):
+            self.mxr.callbacks.on_audio_clip(bay, clip)
 
     def __str__(self) -> str:
         return f"{self.bay} audio clipping: {self.clip}"

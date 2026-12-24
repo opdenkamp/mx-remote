@@ -53,6 +53,7 @@ from .Mesh import MeshKeeper
 from .Metadata import LONG_NAME, MetadataKeeper, MetadataRefused, next_index_interval, valid_long_name
 from .Controller import ControllerPull, OwnController
 from ..proto.FrameControllerState import FrameControllerState, KIND_DATA as STATE_DATA, KIND_REQUEST as STATE_REQUEST, StateHeader
+from ..proto.FrameMonitoringPulse import FrameMonitoringPulse
 from ..proto.FrameSetInstaller import FrameSetInstaller
 from ..proto.FrameSetupStatus import FrameSetupStatus
 from ..proto.FrameV2IPSources import FrameV2IPSources, ONEIP_SOURCE_LIST_MAX
@@ -62,6 +63,7 @@ from ..proto.FrameBase import FrameBase
 from ..proto.FrameHeader import FrameHeader
 from ..proto.FrameTime import FrameTime
 from ..proto.FrameTimeZone import FrameTimeZone
+from ..proto.FrameSignalStatusNew import FrameSignalStatusNew
 from ..proto.FrameTopology import FrameTopology
 from ..proto.FrameUpgradeFPGA import FrameUpgradeFPGA
 from ..proto.FrameUnitStatus import FrameUnitStatus, UNIT_STATUS_MESSAGE_LEN
@@ -383,6 +385,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
         self._mesh_controller:MxrDeviceUid|None = None
         self._mesh_bays_mapped = False
         self._setup_completed = False
+        self._frames_received = 0
         self._unit_init(oneip_unit, mesh_membership, mesh_device, dedicated_controller, serial)
         self._privacy_init()
         self._closing = False
@@ -745,6 +748,22 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
         return self._callbacks.callbacks
 
     @property
+    @override
+    def frames_received(self) -> int:
+        '''How many frames of other devices this client has received since it was
+        made, from devices that never announced themselves too. A frame that
+        arrives by both endpoints counts once, and one stamped newer than this
+        client reads does not count.
+
+        No devices while this rises means that traffic arrives and this client's
+        discovers go unanswered, as with the wrong local address.'''
+        return self._frames_received
+
+    @override
+    def managed_by(self, sender:MxrDeviceUid) -> bool:
+        return self._unit_managed(sender)
+
+    @property
     def http_session(self) -> aiohttp.ClientSession:
         ''' Active HTTP client session for API commands '''
         return self._callbacks.http_session
@@ -863,6 +882,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
             # A device asked for its volume this pass needs no second discover.
             asked = device.tick_volume(now)
             device.check_online()
+            device.tick_power()
             if device.check_configuration_complete_timeout():
                 if device.configuration_complete:
                     self._reasked.pop(uid, None)
@@ -1220,6 +1240,17 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
         application, and one that cannot power down ignores it.
         DeviceBase.request_oneip_power_save() asks one unit.'''
         return self._send_to_all(FrameV2IPPowerSave.construct_all(mxr=self, suspend=suspend))
+
+    async def request_all_signal_status(self) -> bool:
+        '''Ask every device to report the signal status of its bays now: 0x31
+        with no payload, to both endpoints. True when all of it was written.
+        DeviceBase.request_signal_status() asks one.'''
+        return self._send_to_all(FrameSignalStatusNew.construct_request(mxr=self, target=None))
+
+    async def send_monitoring_pulse(self) -> bool:
+        '''Have every unit check its update server for new firmware now: 0x2B
+        with no payload, to both endpoints. True when all of it was written.'''
+        return self._send_to_all(FrameMonitoringPulse.construct(mxr=self))
 
     async def upgrade_all_video_processors(self) -> bool:
         '''Have every unit flash the latest video processor image it holds, as a
@@ -2159,6 +2190,8 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
                 if (path is not None) and self._is_duplicate(data, timestamp):
                     frame = None
                     duplicate = True
+                else:
+                    self._frames_received += 1
             if (frame is not None) and (frame.header.remote_id != self.uid):
                 # A device announces itself before it sends anything else, so a
                 # frame from a uid with no record is one no device would act on.

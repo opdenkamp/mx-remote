@@ -5,13 +5,13 @@
 ## copyright (c) 2021-2026 Op den Kamp IT Solutions ##
 ######################################################
 '''This client as a OneIP unit: a OneIP input, output or both, described to the
-mesh as a unit describes itself, taking routes, stream groups, renames and
-mesh membership from the mesh.
+mesh as a unit describes itself, taking routes, stream groups, renames,
+hiding and mesh membership from the mesh.
 
 The library keeps the unit's state and speaks for it on the wire. Playing a
-route, sending the streams, and storing the membership and the names are the
-application's: it hears what the mesh asks through MxrCallbacks and answers
-with Remote.set_oneip_unit().'''
+route, sending the streams, and storing the membership, the names and the
+hidden flags are the application's: it hears what the mesh asks through
+MxrCallbacks and answers with Remote.set_oneip_unit().'''
 
 from __future__ import annotations
 from dataclasses import dataclass, field
@@ -26,7 +26,7 @@ import time
 from typing import TYPE_CHECKING, Any, cast
 
 from ..Interface import BayBase, DeviceRegistry, MxrCallbacks, MxrDeviceUid, OneIPAudioFormat, MeshOperationMessage
-from ..proto.Constants import DeviceFeature, MeshOperation, MeshOperationFlag
+from ..proto.Constants import BayStatusMask, DeviceFeature, MeshOperation, MeshOperationFlag
 from ..proto.FrameBase import FrameBase
 from ..proto.FrameMeshOperation import FrameMeshOperation
 
@@ -76,10 +76,11 @@ _NO_PORT = 0xFF
 _NO_VIDEO = 0xFFFE
 _NO_AUDIO = 0xFFFF
 _NO_SIGNAL = 'no signal'
-_SIGNAL_DETECTED = 1 << 3
 _INPUT_FEATURES = (1 << 1) | (1 << 15)
 _OUTPUT_FEATURES = (1 << 0) | (1 << 16)
 _OUTPUT_SIGNAL_FLAGS = 0xA000
+'''What a routed output's signal report says of its scaler: not scaling.'''
+_HIDE_SIZE = 24
 _DEPTH_CODES = {8: 1, 10: 2, 12: 3, 16: 4}
 _ZERO = bytes(16)
 _ALL_ONES = bytes([0xFF]) * 16
@@ -102,7 +103,7 @@ class OneIPUnitStream:
 
 @dataclass(frozen=True)
 class OneIPUnitVideo:
-    '''The video of an input's signal.'''
+    '''The video of a signal.'''
     svd: int
     '''CTA-861 video identification code, 0 for a mode the table lacks.'''
     width: int
@@ -116,13 +117,13 @@ class OneIPUnitVideo:
 
 @dataclass(frozen=True)
 class OneIPUnitAudio:
-    '''The audio of an input's signal.'''
+    '''The audio of a signal.'''
     sample_rate: int
     channels: int
 
 @dataclass(frozen=True)
 class OneIPUnitSignal:
-    '''The signal on the unit's input.'''
+    '''The signal on the unit's input, or the one its output drives.'''
     video: OneIPUnitVideo
     frame_rate: int
     '''Frames per second, rounded up: 60 for 59.94.'''
@@ -132,17 +133,24 @@ class OneIPUnitSignal:
 
 @dataclass(frozen=True)
 class OneIPUnitInput:
-    '''The unit's input: its name, the streams it sends, and its signal.'''
+    '''The unit's input: its name, the streams it sends, its signal, and
+    whether it is hidden.'''
     name: str
     video: OneIPUnitStream = field(default_factory=OneIPUnitStream)
     audio: OneIPUnitStream = field(default_factory=OneIPUnitStream)
     anc: OneIPUnitStream = field(default_factory=OneIPUnitStream)
     signal: OneIPUnitSignal|None = None
+    hidden: bool = False
 
 @dataclass(frozen=True)
 class OneIPUnitOutput:
-    '''The unit's output.'''
+    '''The unit's output: its name, its signal, and whether it is hidden.'''
     name: str
+    signal: OneIPUnitSignal|None = None
+    '''The format the output drives, with the audio and the HDR flag it
+    receives. None while it plays nothing; without a route the mesh is told
+    of no signal, whatever this holds.'''
+    hidden: bool = False
 
 @dataclass(frozen=True)
 class OneIPUnit:
@@ -205,12 +213,27 @@ def _name_refusal(what:str, name:str) -> str|None:
         return f"the {what} name must be 1 to {UNIT_NAME_MAX} printable Latin-1 characters"
     return None
 
+def _signal_refusal(signal:OneIPUnitSignal|None) -> str|None:
+    if (signal is None):
+        return None
+    video = signal.video
+    if (video.width <= 0) or (video.height <= 0) or (signal.frame_rate <= 0):
+        return "a signal has a width, a height and a frame rate"
+    if not (0 <= video.colour <= 3):
+        return "a signal's colour space is 0 to 3"
+    if (video.bpp not in _DEPTH_CODES):
+        return "a signal has 8, 10, 12 or 16 bits per colour"
+    return None
+
 def unit_refusal(unit:OneIPUnit) -> str|None:
     '''Why a unit would be refused, None when it is valid.'''
     if (unit.input is None) and (unit.output is None):
         return "a unit has an input, an output or both"
-    if (unit.output is not None) and ((why := _name_refusal('output', unit.output.name)) is not None):
-        return why
+    if (unit.output is not None):
+        if ((why := _name_refusal('output', unit.output.name)) is not None):
+            return why
+        if ((why := _signal_refusal(unit.output.signal)) is not None):
+            return why
     if ((inp := unit.input) is None):
         return None
     if ((why := _name_refusal('input', inp.name)) is not None):
@@ -228,15 +251,7 @@ def unit_refusal(unit:OneIPUnit) -> str|None:
     taken = [(s.ip, s.port_or(standard)) for s, standard in streams if s.present]
     if (len(set(taken)) != len(taken)):
         return "two streams go to the same group and port"
-    if ((signal := inp.signal) is not None):
-        video = signal.video
-        if (video.width <= 0) or (video.height <= 0) or (signal.frame_rate <= 0):
-            return "a signal has a width, a height and a frame rate"
-        if not (0 <= video.colour <= 3):
-            return "a signal's colour space is 0 to 3"
-        if (video.bpp not in _DEPTH_CODES):
-            return "a signal has 8, 10, 12 or 16 bits per colour"
-    return None
+    return _signal_refusal(inp.signal)
 
 def serial_refusal(serial:str) -> str|None:
     '''Why a OneIP unit client cannot announce serial, None when it can: a
@@ -349,9 +364,10 @@ class RemoteUnit:
         return self._unit
 
     def set_oneip_unit(self, unit:OneIPUnit) -> bool:
-        '''Describe the unit anew: new names, streams or signal. The whole
-        description goes out at once when anything changed, and nothing when
-        nothing did; before the client starts it is kept for the start.
+        '''Describe the unit anew: new names, streams, signals or hidden
+        flags. The whole description goes out at once when anything changed,
+        and nothing when nothing did; before the client starts it is kept for
+        the start.
 
         Refused, returning False, for a client that is no OneIP unit, for an
         invalid unit, and for one gaining or losing its input or output.'''
@@ -490,6 +506,8 @@ class RemoteUnit:
             self._unit_streams(payload)
         elif (opcode == 0x22):
             self._unit_rename(payload)
+        elif (opcode == 0x27):
+            self._unit_hide(payload)
 
     # ---- taking from the mesh ----
 
@@ -647,12 +665,27 @@ class RemoteUnit:
         if (self._unit is None) or (len(payload) < 18):
             return
         port = int.from_bytes(payload[16:18], 'little')
-        if ((port == UNIT_INPUT_PORT) and (self._unit.input is None)) \
-                or ((port == UNIT_OUTPUT_PORT) and (self._unit.output is None)) \
-                or (port not in (UNIT_INPUT_PORT, UNIT_OUTPUT_PORT)):
+        if not self._unit_has_port(port):
             return
         raw = payload[18:18 + UNIT_NAME_MAX].split(b'\0', 1)[0]
         self.callbacks.on_oneip_unit_name_requested(port, raw.decode('latin-1'))
+
+    def _unit_hide(self, payload:bytes) -> None:
+        '''0x27 for the unit's input or output: the application is asked to
+        hide or show it.'''
+        if (len(payload) < _HIDE_SIZE):
+            return
+        port = int.from_bytes(payload[16:18], 'little')
+        if self._unit_has_port(port):
+            self.callbacks.on_oneip_unit_hidden_requested(port, payload[18] != 0)
+
+    def _unit_has_port(self, port:int) -> bool:
+        '''Whether port is the unit's input or output.'''
+        unit = self._unit
+        if (unit is None):
+            return False
+        return ((port == UNIT_INPUT_PORT) and (unit.input is not None)) \
+            or ((port == UNIT_OUTPUT_PORT) and (unit.output is not None))
 
     # ---- membership ----
 
@@ -818,6 +851,39 @@ class RemoteUnit:
     def _unit_base(self, opcode:int, payload:bytes) -> FrameBase|None:
         return FrameBase.construct_base(mxr=self._registry, opcode=opcode, payload=payload)
 
+    def _unit_output_signal(self) -> OneIPUnitSignal|None:
+        '''The signal the output reports: none without a route.'''
+        if (self._unit is None) or (self._unit.output is None) or (self._unit_route is None):
+            return None
+        return self._unit.output.signal
+
+    def _unit_input_status(self) -> int:
+        '''The input's bay status word.'''
+        inp = self._unit.input if (self._unit is not None) else None
+        if (inp is None):
+            return 0
+        rv = BayStatusMask(0)
+        if (inp.signal is not None):
+            rv |= BayStatusMask.SIGNAL_DETECTED
+        if inp.hidden:
+            rv |= BayStatusMask.HIDDEN
+        return int(rv)
+
+    def _unit_output_status(self) -> int:
+        '''The output's bay status word. A controller shows an output's signal
+        by HPD_DETECTED and DECODER_DISABLED, not by SIGNAL_DETECTED.'''
+        output = self._unit.output if (self._unit is not None) else None
+        if (output is None):
+            return 0
+        rv = BayStatusMask(0)
+        if (self._unit_route is None):
+            rv |= BayStatusMask.DECODER_DISABLED
+        elif (output.signal is not None):
+            rv |= BayStatusMask.SIGNAL_DETECTED | BayStatusMask.HPD_DETECTED
+        if output.hidden:
+            rv |= BayStatusMask.HIDDEN
+        return int(rv)
+
     def _unit_bays(self) -> bytes:
         unit = self._unit
         assert unit is not None
@@ -826,14 +892,14 @@ class RemoteUnit:
             signal = inp.signal
             out += bytes([UNIT_INPUT_PORT, 0, 0, 0, 0]) + _text('Input 1', 16) + _text(inp.name, 16) \
                 + _text(_signal_text(signal), 14) + struct.pack('<HII', _signal_type(signal),
-                                                                 _SIGNAL_DETECTED if (signal is not None) else 0,
-                                                                 _INPUT_FEATURES)
+                                                                 self._unit_input_status(), _INPUT_FEATURES)
         if ((output := unit.output) is not None):
             video, audio = self._unit_route_ports()
+            signal = self._unit_output_signal()
             out += bytes([UNIT_OUTPUT_PORT, 1, 0, _NO_PORT if (video is None) else video,
                           _NO_PORT if (audio is None) else audio]) \
-                + _text('Output 1', 16) + _text(output.name, 16) + _text(_NO_SIGNAL, 14) \
-                + struct.pack('<HII', 0, 0, _OUTPUT_FEATURES)
+                + _text('Output 1', 16) + _text(output.name, 16) + _text(_signal_text(signal), 14) \
+                + struct.pack('<HII', _signal_type(signal), self._unit_output_status(), _OUTPUT_FEATURES)
         return out
 
     def _unit_route_ports(self) -> tuple[int|None, int|None]:
@@ -890,11 +956,11 @@ class RemoteUnit:
         if ((inp := unit.input) is not None):
             signal = inp.signal
             out += struct.pack('<H', UNIT_INPUT_PORT) + _text(_signal_text(signal), 14) \
-                + struct.pack('<HHII', _signal_type(signal), 0, _SIGNAL_DETECTED if (signal is not None) else 0,
-                              _INPUT_FEATURES) + bytes(4)
+                + struct.pack('<HHII', _signal_type(signal), 0, self._unit_input_status(), _INPUT_FEATURES) + bytes(4)
         if (unit.output is not None):
-            out += struct.pack('<H', UNIT_OUTPUT_PORT) + _text(_NO_SIGNAL, 14) \
-                + struct.pack('<HHII', 0, 0, 0, _OUTPUT_FEATURES) + bytes(4)
+            signal = self._unit_output_signal()
+            out += struct.pack('<H', UNIT_OUTPUT_PORT) + _text(_signal_text(signal), 14) \
+                + struct.pack('<HHII', _signal_type(signal), 0, self._unit_output_status(), _OUTPUT_FEATURES) + bytes(4)
         return out
 
     def _unit_signal_reports(self) -> list[bytes]:
@@ -902,9 +968,10 @@ class RemoteUnit:
         assert unit is not None
         reports = []
         if ((inp := unit.input) is not None):
-            reports.append(_signal_report(UNIT_INPUT_PORT, inp.signal, 0))
+            reports.append(_signal_report(UNIT_INPUT_PORT, inp.signal, self._unit_input_status(), 0))
         if (unit.output is not None):
-            reports.append(_signal_report(UNIT_OUTPUT_PORT, None, _OUTPUT_SIGNAL_FLAGS))
+            reports.append(_signal_report(UNIT_OUTPUT_PORT, self._unit_output_signal(), self._unit_output_status(),
+                                          0 if (self._unit_route is None) else _OUTPUT_SIGNAL_FLAGS))
         return reports
 
     def _unit_route_frame(self, own:bool) -> FrameBase|None:
@@ -915,7 +982,7 @@ class RemoteUnit:
         payload = struct.pack('<HHHBHB', UNIT_OUTPUT_PORT, video_port, video_port, 0, audio_port, int(own))
         return self._unit_base(0x08, payload)
 
-def _signal_report(port:int, signal:OneIPUnitSignal|None, flags:int) -> bytes:
+def _signal_report(port:int, signal:OneIPUnitSignal|None, status:int, flags:int) -> bytes:
     '''A bay's 0x31 signal report.'''
     out = bytearray(_SIGNAL_RECORD)
     if (signal is not None):
@@ -932,6 +999,6 @@ def _signal_report(port:int, signal:OneIPUnitSignal|None, flags:int) -> bytes:
         out[58:60] = struct.pack('<H', video.width)
         out[68:70] = struct.pack('<H', video.height)
     out[100:102] = struct.pack('<H', port)
-    out[102:106] = struct.pack('<I', _SIGNAL_DETECTED if (signal is not None) else 0)
+    out[102:106] = struct.pack('<I', status)
     out[106:108] = struct.pack('<H', flags)
     return bytes(out)

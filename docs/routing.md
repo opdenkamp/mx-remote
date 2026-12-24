@@ -25,6 +25,16 @@ two apart. A unit below protocol 0x27 is told the source's audio stream
 instead, since some of those route no audio for "follow the video".
 `audio_source` reads the video source while the audio follows it.
 
+A OneIP output also plays streams by their addresses, from a source no unit
+lists:
+
+```python
+await output.select_source_addresses(video="239.1.2.3", audio="239.1.2.4", anc="239.1.2.5")
+```
+
+Each address may carry a port, `"239.1.2.3:50020"`. Give all three: without a
+video or an ancillary stream the output does not take it for a manual route.
+
 ## Amplifier zones
 
 A ProAmp8 zone is routed to an input of the same amplifier, or to nothing:

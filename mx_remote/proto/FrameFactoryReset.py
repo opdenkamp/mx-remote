@@ -50,6 +50,12 @@ class FrameFactoryReset(FrameBase):
         '''Uid of the single unit being reset, None when the request names none.'''
         return target[1] if ((target := manage_target(self)) is not None) else None
 
+    def process(self) -> None:
+        '''Report the request, one a unit drops aside.'''
+        if ((dev := self.remote_device) is not None) and ((target := manage_target(self)) is not None) \
+                and self.reported_for(target[1]):
+            self.mxr.callbacks.on_factory_reset_requested(dev, target[1])
+
     def __str__(self) -> str:
         if self.is_broadcast_all:
             return f"factory reset (every unit) from {self.remote_device}"

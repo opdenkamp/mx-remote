@@ -70,6 +70,16 @@ class FrameSetName(FrameBase):
             return None
         return self.payload_str(18, MXR_DEVICE_NAME_LEN - 1)
 
+    def process(self) -> None:
+        '''Report a rename its target takes. An empty name asks the target for
+        its default one, which only the target can name, so it is reported only
+        to this client itself.'''
+        name, port, target = self.name, self.port, self.target_uid
+        if ((dev := self.remote_device) is None) or (name is None) or (port is None) or (target is None):
+            return
+        if self.taken_by(target) and (name or (target == self.mxr.uid)):
+            self.mxr.callbacks.on_bay_name_change_requested(dev, target, port, name)
+
     def __str__(self) -> str:
         target = self.bay if (self.bay is not None) else self.target_device
         if (target is None):

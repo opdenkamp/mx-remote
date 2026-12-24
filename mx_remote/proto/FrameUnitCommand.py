@@ -107,6 +107,13 @@ class FrameUnitCommand(FrameBase):
             return None
         return parse_net_config(self.payload[UNIT_COMMAND_SIZE:UNIT_COMMAND_SIZE + _NET_CONFIG_SIZE])
 
+    def process(self) -> None:
+        '''Report the command.'''
+        command, flags, target = self.command, self.flags, self.target_uid
+        if ((dev := self.remote_device) is not None) and (command is not None) and (flags is not None) \
+                and (target is not None) and self.reported_for(target):
+            self.mxr.callbacks.on_unit_command_requested(dev, target, command, flags, self.network)
+
     def __str__(self) -> str:
         if (self.command is None):
             return "unit command (short)"

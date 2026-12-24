@@ -27,5 +27,10 @@ class FrameSetInstaller(FrameBase):
     def installer_id(self) -> int | None:
         return self.payload_u16(0)
 
+    def process(self) -> None:
+        '''Keep the installer id with the device that sent it.'''
+        if ((dev := self.remote_device) is not None):
+            dev.on_mxr_update(self)
+
     def __str__(self) -> str:
         return f"set installer id={self.installer_id} from {self.remote_device}"

@@ -53,7 +53,7 @@ class FrameRoutingChange(FrameBase):
     @cached_property
     def scrambled(self) -> bool|None:
         '''Whether the signal is scrambled.'''
-        return self.payload_bool(6)
+        return self.payload_flag(6)
 
     def process(self) -> None:
         '''Update the local device cache with the new routing.'''

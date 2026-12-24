@@ -40,6 +40,13 @@ SUITES = [
     'complete',     # when a device counts as fully described
     'handlers_cover',  # the handlers no other suite reaches
     'idempotent',   # the same frame applied twice changes nothing the second time
+    'reports',      # state a device reports, kept with an event on a change
+    'requested',    # what one device asks of another, reported and not acted on
+    'notices',      # what a device reports once, with no state behind it
+    'audioswitch',  # mute, trigger and lock: sent, held, and seen from others
+    'commands',     # video wall, signal status, pulse and stream addresses
+    'available',    # the sources an output can select
+    'powerstate',   # a display that is switching does not jump back
     'handlers',     # which frame handlers the suites above execute
     'txresult',     # a command reports success only when its frame was sent
     'vdetails',     # Bay.video_details prefers a report over the config snapshot
@@ -77,6 +84,7 @@ SUITES = [
     'privacyannounce',  # this client's report of how its own streams are encrypted
     'oneipunit',    # this client as a OneIP unit: its description and what it takes from the mesh
     'connect',      # the Pulse-Eight device a connect frame names on a bay
+    'edid',         # EDIDs asked of a unit, and the ones units report
     'baycontent',   # what the source on an input is showing
     'osdsync',      # overlay sync, watched and sent
     'osdpreview',   # an overlay sync previewed on one unit, held, committed or reverted

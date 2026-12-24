@@ -47,6 +47,10 @@ from ..Interface import (
 	DeviceClock,
 	OneIPOutputMode,
 	OneIPScalingSettings,
+	OneIPTiling,
+	SystemStatus,
+	VideoWallWindow,
+	TopologyEntry,
 	MeshControllerReport,
 	BayMirrorStatus,
 	FilteredDevices,
@@ -55,6 +59,7 @@ from ..Interface import (
 from ..proto.BayConfig import BayConfig
 from ..proto.FrameHello import FrameHello
 from ..proto.FrameDiscover import FrameDiscover
+from ..proto.FrameEDID import EdidReport, EdidRequest, FrameEDID
 from ..proto.FrameMeshOperation import AUTO_ADDRESSES_PROTOCOL, MeshOperation, FrameMeshOperation
 from ..proto.FrameMirrorStatus import FrameMirrorStatus
 from ..proto.FrameFilterStatus import FrameFilterStatus
@@ -67,10 +72,13 @@ from ..proto.FrameReboot import FrameReboot
 from ..proto.FramePing import FramePing
 from ..proto.FrameV2IPBayMapping import FrameV2IPBayMapping
 from ..proto.V2IPStats import OneIPDeviceStats
-from ..proto.FrameSystemStatus import FrameSystemStatus
 from ..proto.FrameV2IPMultiviewer import V2IPMultiviewerConfig
 from ..proto.FrameFirmwareVersion import FirmwareType,FirmwareVersion
-from ..proto.FrameTopology import FrameTopology, TopologyEntry
+from ..proto.FrameSignalStatusNew import FrameSignalStatusNew
+from ..proto.FrameTopology import FrameTopology
+from ..proto.FrameV2IPVideoWall import FrameV2IPVideoWall
+from ..proto.FrameSetInstaller import FrameSetInstaller
+from ..proto.FrameSetupStatus import FrameSetupStatus
 from ..proto.FrameV2IPMultiviewer import FrameV2IPMultiviewer
 from ..proto.Multiviewer import (
 	MultiviewerConfig,
@@ -89,7 +97,7 @@ from ..const import MXR_CONFIG_TIMEOUT
 from ..Uid import MxrDeviceUid, MxrBayUid
 from typing import Any, Callable
 from ..compat import override
-from dataclasses import replace
+from dataclasses import astuple, replace
 from datetime import datetime
 from enum import Enum
 import copy
@@ -101,7 +109,7 @@ from ..Interface import DeviceBase, BayBase, DeviceRegistry, Aes67Export
 from ..proto.Constants import AES67_OFFSET_MAX_US, AES67_OFFSET_MIN_US, Aes67Flag
 from ..proto.FrameBase import FrameBase
 from ..proto.Text import wire_bytes
-from ..proto.Constants import (MXR_PROTOCOL_VERSION_SLOW_HELLO, PROXY_ANNOUNCE_WINDOW, ONEIP_DOWNMIX_LFE_MAX, ONEIP_LOCALE_MAX, ONEIP_TILING_MIN, ONEIP_TILING_WIDTH_STEP, ONEIP_TILING_X_STEP, OSD_MESSAGE_TEXT_MAX, OsdMessageFlag, OsdMessagePriority, BayFeaturesMask, DeviceFeature, Endpoints, MxrSignalType, OneIPDeviceSetting, OneIPVideoProcessorFeature, OneIPVlanFlag,
+from ..proto.Constants import (MXR_PROTOCOL_VERSION_SLOW_HELLO, PROXY_ANNOUNCE_WINDOW, ONEIP_DOWNMIX_LFE_MAX, ONEIP_LOCALE_MAX, ONEIP_TILING_MIN, ONEIP_TILING_WIDTH_STEP, ONEIP_TILING_X_STEP, VideoWallOperation, video_wall_geometry_valid, OSD_MESSAGE_TEXT_MAX, OsdMessageFlag, OsdMessagePriority, BayFeaturesMask, DeviceFeature, Endpoints, MxrSignalType, OneIPDeviceSetting, OneIPVideoProcessorFeature, OneIPVlanFlag,
                               OneIPTestPattern, OneIPToneMode,
                               MXR_SCALING_FLAG_AUTO_SCALING, MXR_SCALING_FLAG_MODE_VALID,
                               MXR_SCALING_FLAG_OPTIONS_VALID, MXR_SCALING_FLAG_OPTIONS2_VALID,
@@ -236,6 +244,7 @@ class Device(DeviceBase):
 		self._v2ip_preview:str|None = None
 		self._unit_status:UnitStatus|None = None
 		self._v2ip_testcard:OneIPTestcard|None = None
+		self._edids:dict[bool, bytes] = {}
 		self._v2ip_sink_sdp:OneIPSinkSdp|None = None
 		self._v2ip_sink_sdp_received:float|None = None
 		self._v2ip_sink_description:str|None = None
@@ -270,10 +279,15 @@ class Device(DeviceBase):
 		# When this client last sent the device an audio command, and when the
 		# device's features report was last taken, as time.time() read them.
 		self._audio_commanded:float|None = None
+		# The route the device was last asked to make or carry: source and
+		# target, each a device and an endpoint.
+		self._audio_input_asked:tuple[MxrDeviceUid|None, int|None, MxrDeviceUid|None, int|None]|None = None
 		self._audio_reported:float|None = None
-		self._sys_status:int|None = None
-		self._sys_message:str|None = None
-		self._topology:list[TopologyEntry]|None = None
+		self._system_status:SystemStatus|None = None
+		self._installer_id:int|None = None
+		self._setup_done:bool|None = None
+		self._oneip_tiling:OneIPTiling|None = None
+		self._topology:tuple[TopologyEntry, ...]|None = None
 		# The last topology list as it arrived, padding included, which is
 		# what a unit compares the next one against.
 		self._topology_raw = b''
@@ -416,11 +430,11 @@ class Device(DeviceBase):
 			return str(con_status)
 		if (con_status == DeviceStatus.ONLINE) and (not self.crashed_recently):
 			return 'Healthy'
-		if (con_status != DeviceStatus.ONLINE) and (self._sys_message is None):
+		message = self._system_status.message if (self._system_status is not None) else ''
+		if (con_status != DeviceStatus.ONLINE) and not message:
 			return str(con_status)
 		def_message = 'Crashed Recently' if (self.crashed_recently) else 'Healthy'
-		sys_message = def_message if (self._sys_message is None) else self._sys_message
-		return f'{str(con_status)} - {sys_message}'
+		return f'{str(con_status)} - {message or def_message}'
 
 	def heard_on(self, path:Endpoints, stamped:float) -> None:
 		'''Record that a frame from this device arrived by path at stamped.'''
@@ -470,6 +484,12 @@ class Device(DeviceBase):
 				self._await_config()
 			self.callbacks.on_device_online_status_changed(self, self._online)
 			self.call_callbacks()
+
+	def tick_power(self) -> None:
+		'''End the power switches of this device's displays whose time is up.'''
+		for bay in list(self.bays.values()):
+			if isinstance(bay, Bay):
+				bay.tick_power()
 
 	def _await_config(self) -> None:
 		'''Treat the device as undescribed until it sends its bays again, as a
@@ -1479,6 +1499,14 @@ class Device(DeviceBase):
 				self._osd_message = data.message
 				self.callbacks.on_osd_message_changed(self, data.message)
 				self.call_callbacks()
+		elif isinstance(data, EdidReport):
+			changed = (self._edids.get(data.output) != data.edid)
+			self._edids[data.output] = data.edid
+			self.callbacks.on_edid_received(self, data.output, data.edid)
+			if changed:
+				self.call_callbacks()
+		elif isinstance(data, EdidRequest):
+			self.callbacks.on_edid_requested(self, data.target, data.output)
 		elif isinstance(data, SinkSdpReport):
 			self._v2ip_sink_sdp_received = data.at
 			changed = (self._v2ip_sink_sdp != data.status)
@@ -1520,10 +1548,25 @@ class Device(DeviceBase):
 			if ((first_port := data.first_port) is None):
 				return
 			self._apply_v2ip_bay_mapping_page(first_port, data.bays)
-		elif isinstance(data, FrameSystemStatus):
-			if (self._sys_message is None) or (self._sys_status is None) or (self._sys_status != data.status) or (self._sys_message != data.message):
-				self._sys_status = data.status
-				self._sys_message = data.message
+		elif isinstance(data, SystemStatus):
+			if (self._system_status != data):
+				self._system_status = data
+				self.callbacks.on_system_status_changed(self, data)
+				self.call_callbacks()
+		elif isinstance(data, FrameSetInstaller):
+			if (data.installer_id is not None) and (self._installer_id != data.installer_id):
+				self._installer_id = data.installer_id
+				self.callbacks.on_installer_id_changed(self, data.installer_id)
+				self.call_callbacks()
+		elif isinstance(data, FrameSetupStatus):
+			if (data.setup_completed is not None) and (self._setup_done != data.setup_completed):
+				self._setup_done = data.setup_completed
+				self.callbacks.on_setup_status_changed(self, data.setup_completed)
+				self.call_callbacks()
+		elif isinstance(data, OneIPTiling):
+			if (self._oneip_tiling != data):
+				self._oneip_tiling = data
+				self.callbacks.on_oneip_tiling_changed(self, data)
 				self.call_callbacks()
 		elif isinstance(data, V2IPMultiviewerConfig):
 			if self._multiviewer.update(config=data):
@@ -1533,8 +1576,9 @@ class Device(DeviceBase):
 				self._v2ip_versions[data.firmware_type] = data
 				self.call_callbacks()
 		elif isinstance(data, FrameTopology):
-			if (self._topology is None) or (self._topology != data.topology):
+			if (self._topology != data.topology):
 				self._topology = data.topology
+				self.callbacks.on_topology_changed(self, data.topology)
 				self.call_callbacks()
 		elif isinstance(data, AudioEndpoints):
 			if self._audio_guarded(data.received):
@@ -1570,6 +1614,10 @@ class Device(DeviceBase):
 			if changed:
 				self.call_callbacks()
 		elif isinstance(data, AudioChangeSource):
+			route = (data.source_uid, data.source_id, data.target_uid, data.target_id)
+			if (None not in route) and (self._audio_input_asked != route):
+				self._audio_input_asked = route
+				self.callbacks.on_audio_input_requested(self, data)
 			# the endpoint that is changing source is the frame's target, not its source
 			if (data.target_uid is not None) and (data.target_id is not None):
 				target_ep = self.registry.get_audio_endpoint(device=data.target_uid, id=data.target_id)
@@ -1873,9 +1921,9 @@ class Device(DeviceBase):
 		source picture. A width or height of 0 shows the whole picture.
 
 		The output keeps the window in memory only, so a reboot, a restart of
-		its stream or a change of source format drops it, and it does not
-		report it. It takes the window only from a management application,
-		and a video wall module loaded on it replaces it within a second.
+		its stream or a change of source format drops it. It takes the window
+		only from a management application, and a video wall module loaded on
+		it replaces it within a second. oneip_tiling is what it reports.
 
 		Refused before anything is sent unless this is a OneIP output and the
 		window is one the output takes: pos_x a multiple of
@@ -1904,6 +1952,51 @@ class Device(DeviceBase):
 		if (frame is None):
 			return False
 		return (self.registry.transmit(frame.frame) == len(frame.frame))
+
+	async def set_oneip_video_wall(self, window:VideoWallWindow, store:bool=False) -> bool:
+		'''Have this OneIP output show its window of a video wall, and with store
+		keep it across restarts; without, it is a preview. Each output of a wall
+		takes a window of its own.
+
+		The output does not answer: oneip_tiling reads the window once it reports
+		it. Refused unless the output announces DeviceFeature.VIDEO_WALL and the
+		window is one it takes: pos_x a multiple of VIDEO_WALL_POS_X_STEP, width
+		a multiple of VIDEO_WALL_WIDTH_STEP, both sides at least
+		VIDEO_WALL_MIN_WIDTH and VIDEO_WALL_MIN_HEIGHT, and inside the raster
+		when that is given. An output on an older video wall module stores a
+		window before it finds it cannot show it, and keeps it through a power
+		cycle.'''
+		why = None
+		if not all(0 <= v <= 0xFFFF for v in astuple(window)):
+			why = "each value must fit 16 bits"
+		elif not video_wall_geometry_valid(pos_x=window.pos_x, width=window.width, height=window.height):
+			why = "an output cannot show such a window"
+		elif not window.whole_picture and window.raster_width and window.raster_height \
+				and ((window.pos_x + window.width > window.raster_width)
+				     or (window.pos_y + window.height > window.raster_height)):
+			why = "the window reaches outside its raster"
+		if (why is not None):
+			_LOGGER.warning(f"not setting {window} on {self}: {why}")
+			return False
+		return self._send_video_wall(VideoWallOperation.STORE if store else VideoWallOperation.PREVIEW, window)
+
+	async def revert_oneip_video_wall(self) -> bool:
+		'''Have this OneIP output drop a previewed video wall window for the one it
+		stored. Otherwise as set_oneip_video_wall().'''
+		return self._send_video_wall(VideoWallOperation.REVERT, VideoWallWindow(0, 0, 0, 0))
+
+	def _send_video_wall(self, operation:VideoWallOperation, window:VideoWallWindow) -> bool:
+		if not self.supports_video_wall:
+			_LOGGER.warning(f"not sending a video wall {operation} to {self}: it has no video wall")
+			return False
+		frame = FrameV2IPVideoWall.construct(mxr=self.registry, target=self, operation=operation, window=window)
+		return (frame is not None) and (self.registry.transmit(frame.frame, to=self) == len(frame.frame))
+
+	async def request_signal_status(self) -> bool:
+		'''Ask this device to report the signal status of its bays now, rather
+		than at its next change. The answer is its normal report.'''
+		frame = FrameSignalStatusNew.construct_request(mxr=self.registry, target=self)
+		return (frame is not None) and (self.registry.transmit(frame.frame, to=self) == len(frame.frame))
 
 	def _own_source_streams(self, what:str) -> OneIPStreamSources|None:
 		'''The streams this unit advertises for an input of its own, rather
@@ -2059,6 +2152,47 @@ class Device(DeviceBase):
 				return False
 			return True
 		return False
+
+	@property
+	@override
+	def topology(self) -> tuple[TopologyEntry, ...]|None:
+		return self._topology
+
+	@property
+	@override
+	def system_status(self) -> SystemStatus|None:
+		return self._system_status
+
+	@property
+	@override
+	def installer_id(self) -> int|None:
+		return self._installer_id
+
+	@property
+	@override
+	def setup_done(self) -> bool|None:
+		return self._setup_done
+
+	@property
+	@override
+	def oneip_tiling(self) -> OneIPTiling|None:
+		return self._oneip_tiling
+
+	@override
+	def edid(self, output:bool) -> bytes|None:
+		return self._edids.get(bool(output))
+
+	async def request_edid(self, output:bool) -> bool:
+		'''Ask this device for the EDID of the display on its output, or with
+		output False for the one its input presents to the source. The answer
+		arrives at MxrCallbacks.on_edid_received(), and edid() then reads it.
+
+		Only a OneIP unit answers. A matrix or an amplifier ignores the request,
+		which is sent all the same, and nothing reports that no answer comes.'''
+		frame = FrameEDID.construct_request(mxr=self.registry, target=self, output=bool(output))
+		if (frame is None):
+			return False
+		return self.registry.transmit(frame.frame, to=self) == len(frame.frame)
 
 	async def read_stats(self, enable:bool) -> bool:
 		'''Enable or disable OneIP statistics reporting on the device.'''
@@ -2565,17 +2699,42 @@ class Device(DeviceBase):
 		endpoint's audio_locked reads the new state until the device reports its
 		endpoints again, and its reports are ignored for AUDIO_REPORT_GUARD.
 		'''
+		return self._send_audio_switch(endpoint, AudioFeatures.FEATURE_AUDIO_LOCK, locked,
+		                               FrameV2IPAudio.construct_lock(mxr=self.registry, target=self.remote_id,
+		                                                             endpoint_id=endpoint, locked=locked))
+
+	def _send_audio_switch(self, endpoint:int, feature:int, on:bool, frame:FrameBase|None) -> bool:
+		'''Send the command switching feature of an audio endpoint, and hold its
+		new state. Refused unless the endpoint reports the feature.'''
 		ep = self.audio_endpoint_by_id(endpoint)
-		if (ep is None) or not ep.features.support_audio_lock:
-			_LOGGER.warning(f"not locking audio endpoint {endpoint} of {self}: it cannot lock its audio source")
+		if (ep is None) or not (ep.features.value & feature):
+			_LOGGER.warning(f"not switching audio endpoint {endpoint} of {self}: "
+			                f"it does not report {AudioFeatures(feature)}")
 			return False
-		frame = FrameV2IPAudio.construct_lock(mxr=self.registry, target=self.remote_id,
-		                                      endpoint_id=endpoint, locked=locked)
 		if (frame is None) or (self.registry.transmit(frame.frame, to=self) != len(frame.frame)):
 			return False
 		self.audio_commanded()
-		self._hold_audio_switch(endpoint, AudioFeatures.FEATURE_AUDIO_LOCK, locked)
+		self._hold_audio_switch(endpoint, feature, on)
 		return True
+
+	async def set_audio_endpoint_muted(self, endpoint:int, muted:bool) -> bool:
+		'''Mute or unmute one of this device's audio endpoints.
+
+		Refused unless the endpoint reports AudioFeatures.FEATURE_MUTE. Once the
+		frame is away, its status reads the new state until the device reports
+		its endpoints again, and its reports are ignored for
+		AUDIO_REPORT_GUARD.'''
+		return self._send_audio_switch(endpoint, AudioFeatures.FEATURE_MUTE, muted,
+		                               FrameV2IPAudio.construct_mute(mxr=self.registry, target=self.remote_id,
+		                                                             endpoint_id=endpoint, mute=muted))
+
+	async def set_audio_endpoint_trigger(self, endpoint:int, active:bool) -> bool:
+		'''Switch the trigger of one of this device's audio endpoints. Refused
+		unless the endpoint reports AudioFeatures.FEATURE_TRIGGER; otherwise as
+		set_audio_endpoint_muted().'''
+		return self._send_audio_switch(endpoint, AudioFeatures.FEATURE_TRIGGER, active,
+		                               FrameV2IPAudio.construct_trigger(mxr=self.registry, target=self.remote_id,
+		                                                                endpoint_id=endpoint, trigger=active))
 
 	async def set_aes67_export(self, export:bool) -> bool:
 		'''Set or clear the installer's export mark on this unit's AES67 flow,

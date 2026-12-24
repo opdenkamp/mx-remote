@@ -7,6 +7,7 @@
 '''Bay implementation for a single input/output port on an MX Remote device.'''
 
 from __future__ import annotations
+import ipaddress
 import logging
 import socket
 import struct
@@ -14,7 +15,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 from ..compat import override
-from ..proto.Constants import AmpTestTone, MxrSignalType, BayStatusMask, BayFeaturesMask, EdidProfile, RCType, RCAction, RCKey, decode_enum
+from ..proto.Constants import ONEIP_AUDIO_DEFAULT_CHANNELS, ONEIP_AUDIO_DEFAULT_SAMPLE_RATE, AmpTestTone, MxrSignalType, BayStatusMask, BayFeaturesMask, EdidProfile, RCType, RCAction, RCKey, decode_enum
 from ..proto.BayConfig import BayConfig
 from ..proto.Data import VolumeMuteStatus
 from ..proto.FrameV2IPSourceSwitch import FrameV2IPSourceSwitch
@@ -55,9 +56,18 @@ from ..Interface import (
     AudioChangeSource,
 )
 from ..Uid import MxrBayUid
-from ..const import V2IP_UDP_PORT_AUDIO
+from ..const import V2IP_UDP_PORT_ANC, V2IP_UDP_PORT_AUDIO, V2IP_UDP_PORT_VIDEO
 
 _LOGGER = logging.getLogger(__name__)
+
+# Seconds a display gets to switch. A TV was seen to take 13 from the start of
+# its power-on to its end, dropping off HPD and CEC in between.
+_POWER_TRANSITION_TIME = 20
+# A unit may falsely report a display as on again within 30 seconds of the standby
+# it was told to go to. It asks the display itself 10 seconds after such a report,
+# so one that still stands 5 seconds later is taken.
+_POWER_FALSE_ON_WINDOW = 30
+_POWER_FALSE_ON_TIME = 15
 
 VOLUME_ASK_DELAY = 1.0
 '''How long after the last volume command to a unit it is asked for its state,
@@ -142,7 +152,16 @@ class Bay(BayBase):
         # The port a route named before the unit's mappings created that bay.
         self._pending_video_port:int|None = None
         self._pending_audio_port:int|None = None
+        # The power last reported, and a switch under way: the state it leads to,
+        # when it is given up, and whether the unit has reported that state.
         self._power_status:PowerStatus|None = None
+        self._power_target:PowerStatus|None = None
+        self._power_deadline = 0.0
+        self._power_confirmed = False
+        # Whether a report that the display is on again waits until the deadline,
+        # and when the unit reported the standby a command led to.
+        self._power_firm = False
+        self._power_off_at:float|None = None
         self._faulty = None
         self._hidden = None
         self._zone_powered = None
@@ -580,13 +599,14 @@ class Bay(BayBase):
     @property
     @override
     def available_video_sources(self) -> list[BayBase]:
-        rv:list[BayBase] = []
-        if (not self.is_output):
-            return rv
-        for _, bay in self.device.inputs.items():
-            if (not bay.is_audio):
-                rv.append(bay)
-        return rv
+        return [bay for bay in self._selectable_inputs() if not (getattr(bay, 'mesh_owner', None) or bay).is_audio]
+
+    def _selectable_inputs(self) -> list[BayBase]:
+        '''The inputs of an output's own device that are not hidden, in port
+        order; none for an input.'''
+        if not self.is_output:
+            return []
+        return [bay for _, bay in sorted(self.device.bays.items()) if bay.is_input and not bay.hidden]
 
     @property
     @override
@@ -641,20 +661,21 @@ class Bay(BayBase):
     @property
     @override
     def available_audio_sources(self) -> list[BayBase]:
-        rv:list[BayBase] = []
-        if (not self.is_output):
-            return rv
-        for _, bay in self.device.inputs.items():
-            if (bay.audio_endpoint is not None):
-                lep = bay.audio_endpoint.link(self.device.registry)
-                if (lep is not None) and (lep.bay is not None):
-                    rv += lep.bay.available_audio_sources
-            # if self.is_oneip_sink:
-            #     rv.append(bay)
-            # elif (bay.is_audio):
-            #     rv.append(bay)
-            rv.append(bay)
-        return rv
+        found:dict[int, BayBase] = {}
+        self._add_audio_sources(found, set())
+        return list(found.values())
+
+    def _add_audio_sources(self, found:dict[int, BayBase], visited:set[int]) -> None:
+        '''Add what this output can play the sound of to found, by the id of its
+        bay: each input, behind what the output of another device that feeds it
+        can play. visited are the outputs looked at, as links may form a loop.'''
+        visited.add(id(self))
+        for bay in self._selectable_inputs():
+            if ((endpoint := bay.audio_endpoint) is not None) \
+                    and ((link := endpoint.link(self.device.registry)) is not None) \
+                    and isinstance(link.bay, Bay) and (id(link.bay) not in visited):
+                link.bay._add_audio_sources(found, visited)
+            found.setdefault(id(bay), bay)
 
     @property
     @override
@@ -680,8 +701,7 @@ class Bay(BayBase):
         '''Connected device powered on.'''
         if ((owner := self.mesh_owner) is not None):
             return owner.powered_on
-        # return (self._power_status is not None) and (self._power_status == PowerStatus.ON)
-        return (self._power_status == PowerStatus.ON)
+        return (self._known_power == PowerStatus.ON)
 
     @property
     @override
@@ -689,8 +709,25 @@ class Bay(BayBase):
         '''Connected device powered off.'''
         if ((owner := self.mesh_owner) is not None):
             return owner.powered_off
-        # return (self._power_status is not None) and (self._power_status == 'off')
-        return (self._power_status == PowerStatus.OFF)
+        return (self._known_power == PowerStatus.OFF)
+
+    @property
+    def _known_power(self) -> PowerStatus|None:
+        '''The power reported, or what a switch under way leads to: until the
+        unit reports that state, and where it then reports none. One that is
+        firm holds until its time is up.'''
+        if (self._power_target is not None) \
+                and (self._power_firm or not self._power_confirmed or (self._power_status in (None, PowerStatus.UNKNOWN))):
+            return self._power_target
+        return self._power_status
+
+    @property
+    @override
+    def power_transition(self) -> PowerStatus|None:
+        '''The state the display is switching to, None when it is not.'''
+        if ((owner := self.mesh_owner) is not None):
+            return owner.power_transition
+        return None if self._power_confirmed else self._power_target
 
     @property
     @override
@@ -720,11 +757,66 @@ class Bay(BayBase):
 
     @power_status.setter
     def power_status(self, power:PowerStatus) -> None:
-        prev = self.power_status
-        self._power_status = power
-        if (self.power_status != prev):
-            self.callbacks.on_power_changed(self, power)
+        '''Take the power a unit reports.'''
+        before = self._power_view
+        reported, self._power_status = self._power_status, power
+        if (power in (PowerStatus.ON, PowerStatus.OFF)):
+            if (self._power_target is not None) and not self._power_confirmed:
+                # Any other state was reported before the display reacted.
+                if (power == self._power_target):
+                    self._start_power_transition(power, confirmed=True)
+                    self._power_off_at = time.monotonic() if (power == PowerStatus.OFF) else None
+            elif (power != reported):
+                if (power == PowerStatus.ON) and self._may_be_false_on:
+                    self._start_power_transition(PowerStatus.OFF, confirmed=True, firm=True)
+                else:
+                    self._start_power_transition(power, confirmed=True)
+        self._power_updated(before)
+
+    @property
+    def _may_be_false_on(self) -> bool:
+        '''Whether the display went to standby on a command only just now.'''
+        return (self._power_off_at is not None) \
+            and ((time.monotonic() - self._power_off_at) < _POWER_FALSE_ON_WINDOW)
+
+    @property
+    def _power_view(self) -> tuple[PowerStatus, PowerStatus|None]:
+        return (self.power_status, self.power_transition)
+
+    def _start_power_transition(self, target:PowerStatus, confirmed:bool, firm:bool=False) -> None:
+        self._power_target = target
+        self._power_confirmed = confirmed
+        self._power_firm = firm
+        self._power_deadline = time.monotonic() + (_POWER_FALSE_ON_TIME if firm else _POWER_TRANSITION_TIME)
+
+    def _power_updated(self, before:tuple[PowerStatus, PowerStatus|None]) -> None:
+        '''Report what changed since before.'''
+        if (self.power_status != before[0]):
+            self.callbacks.on_power_changed(self, self.power_status)
+        if (self._power_view != before):
             self.call_callbacks()
+
+    def _power_commanded(self, target:PowerStatus) -> None:
+        '''Show the state a command that was sent leads to.'''
+        before = self._power_view
+        # A display already there is not switching, unless an earlier command
+        # is still to take effect.
+        there = (self._power_status == target) and (self.power_transition is None) and not self._power_firm
+        if not (there and (target == PowerStatus.OFF)):
+            self._power_off_at = None
+        self._start_power_transition(target, confirmed=there)
+        self._power_updated(before)
+
+    def tick_power(self) -> None:
+        '''End a switch whose time is up: what the unit reports counts again.'''
+        if (self._power_target is None) or (time.monotonic() < self._power_deadline):
+            return
+        before = self._power_view
+        self._power_target = None
+        if (self._power_status == PowerStatus.ON):
+            # It stood, so the display really is on: no later one is doubted.
+            self._power_off_at = None
+        self._power_updated(before)
 
     @property
     @override
@@ -1069,6 +1161,43 @@ class Bay(BayBase):
             self.call_callbacks()
 
     @override
+    async def select_source_addresses(self, video:str|None, audio:str|None, anc:str|None,
+                                      audio_fmt:OneIPAudioFormat|None=None) -> bool:
+        '''Have this OneIP output play the streams at these addresses, each an
+        "ip[:port]" string, or None for no such stream. A port left out is the
+        standard one: V2IP_UDP_PORT_VIDEO, V2IP_UDP_PORT_AUDIO or
+        V2IP_UDP_PORT_ANC. audio_fmt is the format of the audio, 48000 Hz and 2
+        channels for what it leaves out.
+
+        Give all three: without a video or an ancillary stream the output does
+        not take it for a manual route. For the sound alone there is
+        select_audio_source().
+
+        True means the frame was sent, not that the output applied it, which
+        nothing reports: wait for its route to change. Refused for a bay that
+        is not a OneIP output, and for a mesh bay whose unit has not reported
+        its bay.'''
+        if not self.is_oneip_sink or ((sink := self._acted_on('a manual route')) is None):
+            return False
+        streams:list[tuple[str, int]] = []
+        for address, port in ((video, V2IP_UDP_PORT_VIDEO), (audio, V2IP_UDP_PORT_AUDIO), (anc, V2IP_UDP_PORT_ANC)):
+            host, _, given = (address or '').partition(':')
+            try:
+                if address and (ipaddress.IPv4Address(host).is_unspecified or not (0 < int(given or port) <= 0xFFFF)):
+                    raise ValueError(address)
+            except ValueError:
+                _LOGGER.warning(f"not routing {self}: {address!r} is no stream address")
+                return False
+            streams.append((host, int(given or port)) if address else ('0.0.0.0', 0))
+        rate = (audio_fmt.sample_rate if (audio_fmt is not None) else 0) or ONEIP_AUDIO_DEFAULT_SAMPLE_RATE
+        channels = (audio_fmt.channels if (audio_fmt is not None) else 0) or ONEIP_AUDIO_DEFAULT_CHANNELS
+        (video_ip, video_port), (audio_ip, audio_port), (anc_ip, anc_port) = streams
+        frame = FrameV2IPManualSourceSwitch.construct(
+            mxr=self.device.registry, target=sink.device, video_ip=video_ip, video_port=video_port,
+            audio_ip=audio_ip, audio_port=audio_port, anc_ip=anc_ip, anc_port=anc_port,
+            audio_fmt=OneIPAudioFormat(rate, channels))
+        return (frame is not None) and (self.device.registry.transmit(frame.frame, to=sink.device) == len(frame.frame))
+
     async def select_edid_profile(self, profile:EdidProfile) -> bool:
         '''Select the EDID profile for this bay.'''
         if self.is_oneip_remote:
@@ -1377,7 +1506,7 @@ class Bay(BayBase):
             owner = self._acted_on('power on')
             return (await owner.power_on()) if (owner is not None) else False
         if await self.tx_action(RCAction.ACTION_POWER_ON):
-            self.power_status = PowerStatus.ON
+            self._power_commanded(PowerStatus.ON)
             return True
         return False
 
@@ -1388,7 +1517,7 @@ class Bay(BayBase):
             owner = self._acted_on('power off')
             return (await owner.power_off()) if (owner is not None) else False
         if await self.tx_action(RCAction.ACTION_POWER_OFF):
-            self.power_status = PowerStatus.OFF
+            self._power_commanded(PowerStatus.OFF)
             return True
         return False
 
@@ -1780,8 +1909,9 @@ class Bay(BayBase):
         elif isinstance(data, PowerStatus):
             self.power_status = data
         elif isinstance(data, SignalStatus):
-            self.signal_detected = data.detected
-            self._video_details = data.details
+            if (data.detected is not None):
+                self.signal_detected = data.detected
+                self._video_details = data.details
             if (data.description is not None):
                 self.signal_type = data.description
         elif isinstance(data, RCAction):

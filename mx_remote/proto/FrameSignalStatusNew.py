@@ -9,7 +9,7 @@
 from enum import IntEnum
 from functools import cached_property
 from .FrameBase import FrameBase
-from ..Interface import VideoColourSpace, VideoSignalDetails, BayBase, SignalStatus
+from ..Interface import VideoColourSpace, VideoSignalDetails, BayBase, DeviceBase, DeviceRegistry, SignalStatus
 from ..Uid import MxrDeviceUid
 import struct
 from .Svd import SvdMap, Svd
@@ -193,6 +193,13 @@ class FrameSignalStatusNew(FrameBase):
     to.** That record is refreshed by the source's own reports, and it is the
     reason a decoder's own output bay can disagree with the picture on the
     cable. '''
+    @staticmethod
+    def construct_request(mxr:DeviceRegistry, target:DeviceBase|None) -> FrameBase|None:
+        '''Build a request to target for the signal status of its bays: its uid,
+        or no payload for every device.'''
+        payload = target.remote_id.byte_value if (target is not None) else b''
+        return FrameBase.construct_base(mxr=mxr, target=target, opcode=0x31, payload=payload)
+
     @cached_property
     def signal_header_version(self) -> int:
         if ((pl := self.payload_u16(0)) is not None):

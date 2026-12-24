@@ -9,8 +9,9 @@
 from functools import cached_property
 from .FrameBase import FrameBase
 from .Constants import VideoWallOperation, video_wall_geometry_valid
-from ..Interface import DeviceBase
+from ..Interface import DeviceBase, DeviceRegistry, VideoWallWindow, _wire_enum
 from ..Uid import MxrDeviceUid
+import struct
 
 # vw_mesh_frame wire layout (little-endian, alignment 4, no ALIGN() attribute):
 #   0..16    mxr_uid target      the addressed sink
@@ -43,10 +44,19 @@ class FrameV2IPVideoWall(FrameBase):
     width or height spells "clear the wall and show the full frame" rather than
     "unset".
 
-    V2IP_TILING (0x40) reports what a sink currently shows. Only a STORE here
-    persists a window; a 0x40 write to a sink running the v2ipwall module is
-    transient, as its reconciler restores the stored window within a second.
+    Only a STORE here persists a window; a 0x40 write to a sink running the
+    v2ipwall module is transient, as its reconciler restores the stored window
+    within a second.
     '''
+    @staticmethod
+    def construct(mxr:DeviceRegistry, target:DeviceBase, operation:VideoWallOperation,
+                  window:VideoWallWindow) -> FrameBase|None:
+        '''Build the command for target. A revert carries a window of zeros.'''
+        payload = target.remote_id.byte_value + struct.pack(
+            '<6HB3x', window.pos_x, window.pos_y, window.width, window.height, window.raster_width,
+            window.raster_height, int(operation))
+        return FrameBase.construct_base(mxr=mxr, target=target, opcode=0x49, payload=payload)
+
     @cached_property
     def target_uid(self) -> MxrDeviceUid|None:
         '''UID of the sink this window is addressed to.'''
@@ -132,14 +142,13 @@ class FrameV2IPVideoWall(FrameBase):
         return video_wall_geometry_valid(pos_x=self.position_x, width=self.width, height=self.height)
 
     def process(self) -> None:
-        '''No-op: this opcode carries a command, not readable state.
-
-        A sink's current window is reported through V2IP_TILING (0x40), and
-        there is no ack here - the transmit only says the frame went out, not
-        that the sink accepted the window or that it reached the screen. So
-        there is nothing here that can be cached as a device's state.
-        '''
-        pass
+        '''Report the command. Nothing is cached: there is no ack, and the sink
+        reports the window it shows in its device configuration (0x3C).'''
+        p = self.payload or b''
+        if (len(p) < _FRAME_SIZE) or ((dev := self.remote_device) is None) or ((target := self.target_uid) is None):
+            return
+        window = VideoWallWindow(*struct.unpack_from('<6H', p, 16)) if self.has_window else None
+        self.mxr.callbacks.on_video_wall_requested(dev, target, _wire_enum(VideoWallOperation, p[28]), window)
 
     def __str__(self) -> str:
         target = self.target_device if (self.target_device is not None) else self.target_uid

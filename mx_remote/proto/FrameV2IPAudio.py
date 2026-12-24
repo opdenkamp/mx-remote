@@ -10,11 +10,12 @@ from enum import IntEnum
 from functools import cached_property
 import logging
 import struct
+from typing import Callable
 from ..compat import override
 
 from .FrameHeader import FrameHeader
 from .FrameBase import FrameBase
-from ..Interface import DeviceRegistry, MxrDeviceUid, OneIPStreamSource, AudioFeatures, AudioEndpoint, AudioEndpoints, AudioChangeSource, AudioLink, AudioLinks, Aes67Export
+from ..Interface import DeviceBase, DeviceRegistry, MxrDeviceUid, OneIPStreamSource, AudioFeatures, AudioEndpoint, AudioEndpoints, AudioChangeSource, AudioLink, AudioLinks, Aes67Export
 from .Constants import Aes67Flag
 
 
@@ -829,6 +830,15 @@ class FrameV2IPAudio(FrameBase):
         except Exception as e:
             _LOGGER.warning(e)
 
+    def _report_param(self, report:Callable[[DeviceBase, int, int], None]) -> None:
+        '''Hand a command about one endpoint to report, as the unit that must
+        act, the endpoint and the value: from a sender it takes one from, and
+        only whole.'''
+        endpoint, value = self.payload_u16(20), self.payload_u32(24)
+        target = self.mxr.get_by_uid(self.uid)
+        if (target is not None) and (endpoint is not None) and (value is not None) and self.takes_command(target):
+            report(target, endpoint, value)
+
     @staticmethod
     def construct_select_input(mxr:DeviceRegistry, sink:MxrDeviceUid, sink_ep:AudioEndpoint|int, source:MxrDeviceUid,
                                source_ep:AudioEndpoint|int, legacy:bool=False,
@@ -999,8 +1009,8 @@ class FrameV2IPAudioChangeSource(FrameV2IPAudio):
 
     @override
     def process(self) -> None:
-        '''Update the cache of the unit the header names with the audio source change.'''
-        if (self.uid is None) or ((target := self.mxr.get_by_uid(self.uid)) is None):
+        '''Hand a command the unit in the header takes to that unit.'''
+        if ((target := self.mxr.get_by_uid(self.uid)) is None) or not self.takes_command(target):
             return
         target.on_mxr_update(data=self.select_input)
 
@@ -1072,8 +1082,10 @@ class FrameV2IPAudioMute(FrameV2IPAudio):
 
     @override
     def process(self) -> None:
-        '''Nothing is cached: the unit reports its endpoints again once it has
-        acted.'''
+        '''Report the command. Nothing is cached: the unit reports its endpoints
+        again once it has acted.'''
+        self._report_param(lambda dev, endpoint, value:
+                           self.mxr.callbacks.on_audio_mute_requested(dev, endpoint, bool(self.param.mute)))
 
     def __str__(self) -> str:
         return f"{str(self.remote_device)} {self.param}"
@@ -1091,8 +1103,10 @@ class FrameV2IPAudioTrigger(FrameV2IPAudio):
 
     @override
     def process(self) -> None:
-        '''Nothing is cached: the unit reports its endpoints again once it has
-        acted.'''
+        '''Report the command. Nothing is cached: the unit reports its endpoints
+        again once it has acted.'''
+        self._report_param(lambda dev, endpoint, value:
+                           self.mxr.callbacks.on_audio_trigger_requested(dev, endpoint, bool(self.param.trigger)))
 
     def __str__(self) -> str:
         return f"{str(self.remote_device)} {self.param}"
@@ -1110,8 +1124,10 @@ class FrameV2IPAudioVolume(FrameV2IPAudio):
 
     @override
     def process(self) -> None:
-        '''Nothing is cached: the unit reports its endpoints again once it has
-        acted.'''
+        '''Report the command. Nothing is cached: the unit reports its endpoints
+        again once it has acted.'''
+        self._report_param(lambda dev, endpoint, value:
+                           self.mxr.callbacks.on_audio_volume_requested(dev, endpoint, value))
 
     def __str__(self) -> str:
         return f"{str(self.remote_device)} {self.param}"
@@ -1132,7 +1148,8 @@ class FrameV2IPAudioLock(FrameV2IPAudio):
 
     @override
     def process(self) -> None:
-        pass
+        self._report_param(lambda dev, endpoint, value:
+                           self.mxr.callbacks.on_audio_lock_requested(dev, endpoint, bool(self.param.locked)))
 
     def __str__(self) -> str:
         return f"{str(self.remote_device)} {self.param}"

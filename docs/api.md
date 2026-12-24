@@ -223,6 +223,9 @@ The locale a device runs, by its name, such as `NL_NL`.
 The window a OneIP output takes for a video wall.
 
 ```{eval-rst}
+.. autoclass:: mx_remote.OneIPTiling
+   :members:
+
 .. autodata:: mx_remote.proto.Constants.ONEIP_TILING_X_STEP
 
 .. autodata:: mx_remote.proto.Constants.ONEIP_TILING_WIDTH_STEP
@@ -262,6 +265,40 @@ state only the device reports.
 .. autodata:: mx_remote.proto.Constants.ONEIP_SINK_ROTATION_MAX
 
 .. autodata:: mx_remote.proto.Constants.ONEIP_PTP_DOMAIN_MAX
+```
+
+## Device reports
+
+What a device reports about itself and its network.
+
+```{eval-rst}
+.. autoclass:: mx_remote.TopologyEntry
+   :members:
+
+.. autoclass:: mx_remote.SystemStatus
+   :members:
+```
+
+## Requests seen
+
+What the callbacks reporting other devices' requests carry, and an infrared
+capture.
+
+```{eval-rst}
+.. autoclass:: mx_remote.IrCapture
+   :members:
+
+.. autoclass:: mx_remote.IrTransmitRequest
+   :members:
+
+.. autoclass:: mx_remote.IrSignal
+   :members:
+
+.. autoclass:: mx_remote.VideoWallWindow
+   :members:
+
+.. autoclass:: mx_remote.proto.Constants.VideoWallOperation
+   :members:
 ```
 
 ## Unit status and commands

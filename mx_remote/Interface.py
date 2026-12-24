@@ -21,6 +21,7 @@ from .proto.Constants import *
 from .proto.Data import VolumeMuteStatus
 from .proto.V2IPStats import OneIPDeviceStats
 from .proto.Multiviewer import (
+	MultiviewerOpcode,
 	MultiviewerViewMode,
 	MultiviewerSource,
 	MultiviewerBoolSetting,
@@ -339,14 +340,15 @@ class VideoSignalDetails:
         return str(self)
 
 class SignalStatus:
-    def __init__(self, detected:bool, description:str|None=None,
+    def __init__(self, detected:bool|None, description:str|None=None,
                  details:VideoSignalDetails|None=None) -> None:
         self._detected = detected
         self._description = description
         self._details = details
 
     @property
-    def detected(self) -> bool:
+    def detected(self) -> bool|None:
+        '''Whether there is a signal, None when the report does not say.'''
         return self._detected
 
     @property
@@ -1297,7 +1299,9 @@ class BayBase(ABC):
     @property
     @abstractmethod
     def available_video_sources(self) -> 'list[BayBase]':
-        '''Video sources that can be selected'''
+        '''The inputs of its device an output can show, in port order: hidden
+        and audio inputs are left out, and none when the device reported no bays
+        or for an input. Filtered inputs, and those of offline units, are in.'''
 
     @property
     @abstractmethod
@@ -1313,7 +1317,10 @@ class BayBase(ABC):
     @property
     @abstractmethod
     def available_audio_sources(self) -> 'list[BayBase]':
-        '''Audio sources that can be selected'''
+        '''The inputs an output can play the sound of: those of its device in
+        port order, video inputs too, each behind what the output of another
+        device that feeds it can play. Hidden inputs are left out, and each is
+        listed once.'''
 
     @property
     @abstractmethod
@@ -1328,7 +1335,14 @@ class BayBase(ABC):
     @property
     @abstractmethod
     def power_status(self) -> PowerStatus:
-        '''Power status'''
+        '''Power status. A display that is switching has the state it is
+        switching to, see power_transition.'''
+
+    @property
+    @abstractmethod
+    def power_transition(self) -> PowerStatus|None:
+        '''ON or OFF while the display is switching there after power_on() or
+        power_off(), None once its unit reports that state or time is up.'''
 
     @property
     @abstractmethod
@@ -1577,6 +1591,11 @@ class BayBase(ABC):
         '''change the audio source of an output bay'''
 
     @abstractmethod
+    async def select_source_addresses(self, video:str|None, audio:str|None, anc:str|None,
+                                      audio_fmt:'OneIPAudioFormat|None'=None) -> bool:
+        '''have a OneIP output play the streams at these addresses'''
+
+    @abstractmethod
     async def select_edid_profile(self, profile:EdidProfile) -> bool:
         '''change the edid profile of an input bay'''
 
@@ -1586,11 +1605,19 @@ class BayBase(ABC):
 
     @abstractmethod
     async def power_on(self) -> bool:
-        '''power on the remote device if CEC is supported'''
+        '''power on the remote device if CEC is supported
+
+        True when the command was sent. power_status is ON at once, and
+        power_transition too until the unit reports it. A display that has not
+        followed in 20 seconds goes back to the power its unit reports.'''
 
     @abstractmethod
     async def power_off(self) -> bool:
-        '''power off the remote device if CEC is supported'''
+        '''power off the remote device if CEC is supported
+
+        True when the command was sent. power_status is OFF at once, as for
+        power_on(). A unit may falsely report the display on within 30 seconds
+        of its standby, so such a report shows only if it stands for 15.'''
 
     @abstractmethod
     def volume_up(self) -> bool:
@@ -1754,6 +1781,84 @@ def oneip_av_source_valid(video:'OneIPStreamSource|None', anc:'OneIPStreamSource
 def oneip_stream_cleared(stream:'OneIPStreamSource|None') -> bool:
     """True when a stream source is zeroed, which is how "no source" is spelled."""
     return (stream is not None) and (stream.ip == '0.0.0.0') and (stream.port == 0)
+
+@dataclass(frozen=True)
+class OneIPTiling:
+    '''The window of the decoded source picture a OneIP output shows for a video
+    wall, in pixels.'''
+    pos_x: int
+    pos_y: int
+    width: int
+    height: int
+
+    @property
+    def whole_picture(self) -> bool:
+        '''Whether the output shows the whole picture: a width or height of 0.'''
+        return (self.width == 0) or (self.height == 0)
+
+@dataclass(frozen=True)
+class TopologyEntry:
+    '''A device in another's topology report, and the mask of the reporting
+    device's switch ports its MAC address was learnt on.'''
+    uid: MxrDeviceUid
+    mask: int
+
+    def __str__(self) -> str:
+        return f"{self.uid} mask {self.mask}"
+
+@dataclass(frozen=True)
+class SystemStatus:
+    '''The status a device reports about itself: a code, and a text that may be
+    empty.'''
+    status: int
+    message: str
+
+@dataclass(frozen=True)
+class VideoWallWindow:
+    '''The part of a source picture one output of a video wall shows, in pixels,
+    and the size of the picture it was drawn against, 0 for unknown.'''
+    pos_x: int
+    pos_y: int
+    width: int
+    height: int
+    raster_width: int = 0
+    raster_height: int = 0
+
+    @property
+    def whole_picture(self) -> bool:
+        '''Whether it takes the output out of the wall, to show the whole
+        picture: a width or height of 0.'''
+        return (self.width == 0) or (self.height == 0)
+
+@dataclass(frozen=True)
+class IrSignal:
+    '''An infrared signal: its carrier frequency in Hz, and its on and off times
+    in ticks of timer_resolution, the first of which a unit sending it drops.
+    The repeated part starts at timing repeat_offset.'''
+    timer_resolution: int
+    frequency: int
+    repeat_offset: int
+    status: int
+    timings: tuple[int, ...]
+
+@dataclass(frozen=True)
+class IrCapture:
+    '''An infrared signal a bay received, and the sender's clock when it arrived
+    and at the edge before it.'''
+    timestamp: int
+    last_change: int
+    signal: IrSignal
+
+@dataclass(frozen=True)
+class IrTransmitRequest:
+    '''A request to the unit target to send an infrared signal on the bay it
+    knows by local_mode, 0 for an input and 1 for an output, and local_bay.
+    timestamp is the asking device's clock.'''
+    target: MxrDeviceUid
+    local_mode: int
+    local_bay: int
+    timestamp: int
+    signal: IrSignal
 
 class OneIPOutputMode:
     """
@@ -3658,7 +3763,7 @@ class UtpCableStatus(ABC):
     @property
     @abstractmethod
     def polarity(self) -> bool:
-        ''' positive or negative polarity '''
+        ''' whether the pair's polarity is normal, False for reversed '''
 
     @property
     @abstractmethod
@@ -4365,6 +4470,18 @@ class DeviceBase(ABC):
         '''replace the list of sources this OneIP output may not show'''
 
     @abstractmethod
+    async def set_oneip_video_wall(self, window:VideoWallWindow, store:bool=False) -> bool:
+        '''have this OneIP output show its window of a video wall, and with store keep it across restarts'''
+
+    @abstractmethod
+    async def revert_oneip_video_wall(self) -> bool:
+        '''have this OneIP output go back to its stored video wall window'''
+
+    @abstractmethod
+    async def request_signal_status(self) -> bool:
+        '''ask this device to report the signal status of its bays now'''
+
+    @abstractmethod
     async def set_oneip_tiling(self, pos_x:int, pos_y:int, width:int, height:int) -> bool:
         '''set the window of the source picture, in pixels, this OneIP output crops out and scales up for a video wall'''
 
@@ -4474,6 +4591,14 @@ class DeviceBase(ABC):
     @abstractmethod
     async def request_oneip_power_save(self, suspend:bool) -> bool:
         '''ask the unit to enter power save now, or to leave it'''
+
+    @abstractmethod
+    async def set_audio_endpoint_muted(self, endpoint:int, muted:bool) -> bool:
+        '''mute or unmute one of this device's audio endpoints'''
+
+    @abstractmethod
+    async def set_audio_endpoint_trigger(self, endpoint:int, active:bool) -> bool:
+        '''switch the trigger of one of this device's audio endpoints'''
 
     @abstractmethod
     async def set_audio_endpoint_locked(self, endpoint:int, locked:bool) -> bool:
@@ -4612,6 +4737,50 @@ class DeviceBase(ABC):
     @abstractmethod
     async def set_oneip_test_sync(self, sync:OneIPTestSync) -> bool:
         '''set this sink's lip-sync flash'''
+
+    @property
+    @abstractmethod
+    def topology(self) -> tuple[TopologyEntry, ...]|None:
+        '''The devices this device last reported having learnt on its network
+        ports, None until it has reported any list; an empty one is a report.'''
+
+    @property
+    @abstractmethod
+    def system_status(self) -> SystemStatus|None:
+        '''The system status this device last reported about itself, None until
+        it has.'''
+
+    @property
+    @abstractmethod
+    def installer_id(self) -> int|None:
+        '''The installer id this device last sent to the mesh, None until it
+        has. A mesh controller sends it for its members to take.'''
+
+    @property
+    @abstractmethod
+    def setup_done(self) -> bool|None:
+        '''Whether this device last told the mesh that its setup is completed,
+        None until it has said either. Apart from
+        DeviceFeature.SETUP_COMPLETED in features, which is what the device
+        announces about itself.'''
+
+    @property
+    @abstractmethod
+    def oneip_tiling(self) -> OneIPTiling|None:
+        '''The video wall window this OneIP output last reported showing, None
+        until it has reported one. Only the output's own report moves it, not a
+        set_oneip_tiling() of this or another client.'''
+
+    @abstractmethod
+    def edid(self, output:bool) -> bytes|None:
+        '''The 256-byte EDID this device last reported: with output set the one
+        of the display on its output, otherwise the one its input presents to
+        the source. None until it has reported one, which it does only when
+        this or another client asks.'''
+
+    @abstractmethod
+    async def request_edid(self, output:bool) -> bool:
+        '''ask this device for the EDID of its output's display, or of its input'''
 
     @abstractmethod
     async def get_log(self) -> str|None:
@@ -5031,6 +5200,16 @@ class DeviceRegistry(ABC):
     def callbacks(self) -> 'MxrCallbacks':
         ''' callbacks to call when the device is updated '''
 
+    @property
+    @abstractmethod
+    def frames_received(self) -> int:
+        ''' how many frames of other devices this client has received '''
+
+    @abstractmethod
+    def managed_by(self, sender:MxrDeviceUid) -> bool:
+        ''' whether sender is management to this client: the controller it
+        follows, or a device announcing DeviceFeature.MANAGER '''
+
     @abstractmethod
     def transmit(self, data: bytes, to:'DeviceBase|None'=None) -> int:
         ''' put a frame on the wire, by the endpoints a unit would pick for it:
@@ -5317,6 +5496,184 @@ class MxrCallbacks:
         _LOGGER.debug(f"{bay} edid profile changed to {profile}")
         self.on_bay_update(bay)
 
+    def on_edid_received(self, dev:DeviceBase, output:bool, edid:bytes) -> None:
+        ''' called for every EDID 'dev' reports, also one that did not change or
+        that another client asked for: with 'output' set the 256 bytes of the
+        display on its output, otherwise those its input presents to the
+        source. '''
+        pass
+
+    def on_edid_requested(self, dev:DeviceBase, target:MxrDeviceUid, output:bool) -> None:
+        ''' called when 'dev' asked the unit 'target', which may be any unit, for
+        the EDID of its output's display or of its input. The library answers
+        none. '''
+        pass
+
+    def on_discover_request(self, dev:DeviceBase) -> None:
+        ''' called when 'dev' asked every device, or this client, to announce
+        itself. The library has answered it. '''
+        pass
+
+    def on_set_route_requested(self, dev:DeviceBase, serial:str, sink_bay:int, source_bay:int, no_power_on:bool,
+                               audio_only:bool) -> None:
+        ''' called when 'dev' asked the device with this serial, which may be
+        any, to route its port 'source_bay' to its port 'sink_bay': the video,
+        or with 'audio_only' the audio alone. 'no_power_on' asks it to power
+        nothing on. '''
+        pass
+
+    def on_key_transmit_requested(self, dev:DeviceBase, target:MxrDeviceUid, port:int, key:RCKey|int) -> None:
+        ''' called when 'dev' asked the device 'target', which may be any, to
+        send 'key' on its port 'port': an int for a key this library does not
+        name '''
+        pass
+
+    def on_action_transmit_requested(self, dev:DeviceBase, target:MxrDeviceUid, port:int,
+                                     action:RCAction|int) -> None:
+        ''' called when 'dev' asked the device 'target', which may be any, to
+        perform 'action' on its port 'port': an int for an action this library
+        does not name '''
+        pass
+
+    def on_ir_transmit_requested(self, dev:DeviceBase, request:IrTransmitRequest) -> None:
+        ''' called when 'dev' asked a device, which may be any, to send an
+        infrared signal '''
+        pass
+
+    def on_bay_name_change_requested(self, dev:DeviceBase, target:MxrDeviceUid, port:int, name:str) -> None:
+        ''' called when 'dev' asked the device 'target' to rename its port
+        'port', and 'target' takes it from 'dev'. An empty name asks for the
+        default one, and is reported only when 'target' is this client. '''
+        pass
+
+    def on_edid_profile_change_requested(self, dev:DeviceBase, target:MxrDeviceUid, profile:EdidProfile|int) -> None:
+        ''' called when 'dev' asked the device 'target' to change the EDID
+        profile of its input: an int for a profile this library does not name.
+        For this client, only from management. '''
+        pass
+
+    def on_reboot_requested(self, dev:DeviceBase, target:MxrDeviceUid|None) -> None:
+        ''' called when 'dev' asked the device 'target', None for every one, to
+        reboot. For this client and for every device, only from management. The
+        library reboots nothing. '''
+        pass
+
+    def on_factory_reset_requested(self, dev:DeviceBase, target:MxrDeviceUid|None) -> None:
+        ''' called when 'dev' asked the device 'target', None for every one, to
+        reset itself to factory settings. For this client and for every device,
+        only from management. The library resets nothing. '''
+        pass
+
+    def on_video_processor_upgrade_requested(self, dev:DeviceBase) -> None:
+        ''' called when 'dev', which is management, asked every OneIP unit to
+        flash the video processor image it holds '''
+        pass
+
+    def on_unit_command_requested(self, dev:DeviceBase, target:MxrDeviceUid, command:UnitCommandKind|int,
+                                  flags:UnitCommandFlag, network:UnitNetConfig|None) -> None:
+        ''' called when 'dev' sent the unit 'target' a command: an int for one
+        this library does not name. 'network' is the IP configuration a
+        NET_CONFIG carries, None for any other. For this client, only from
+        management. '''
+        pass
+
+    def on_power_save_requested(self, dev:DeviceBase, target:MxrDeviceUid|None, enabled:bool) -> None:
+        ''' called when 'dev' asked the OneIP unit 'target', None for every one,
+        to enter power save, or to leave it. For this client and for every unit,
+        only from management. '''
+        pass
+
+    def on_detect_bays_requested(self, dev:DeviceBase) -> None:
+        ''' called when 'dev' asked every OneIP unit to detect its bays '''
+        pass
+
+    def on_video_wall_requested(self, dev:DeviceBase, target:MxrDeviceUid, operation:VideoWallOperation|int,
+                                window:VideoWallWindow|None) -> None:
+        ''' called when 'dev' asked the OneIP output 'target' to preview or store
+        a video wall window, or to go back to the stored one, which carries no
+        window: an int for an operation this library does not name '''
+        pass
+
+    def on_multiviewer_command(self, dev:DeviceBase, target:MxrDeviceUid, command:MultiviewerOpcode|int,
+                               params:bytes) -> None:
+        ''' called when 'dev' sent the multiviewer 'target' a command it takes
+        from 'dev', with the command's parameters as sent: an int for a command
+        this library does not name. Also called for every status a multiviewer
+        reports, as MultiviewerOpcode.STATUS. '''
+        pass
+
+    def on_volume_step(self, bay:BayBase, up:bool) -> None:
+        ''' called when the volume up, or down, button was pressed for 'bay' '''
+        pass
+
+    def on_audio_clip(self, bay:BayBase, clip:int) -> None:
+        ''' called when an amplifier reported clipping on 'bay', with the value
+        it measured. Nothing reports the end of it. '''
+        pass
+
+    def on_ir_captured(self, bay:BayBase, capture:IrCapture) -> None:
+        ''' called when 'bay' received an infrared signal '''
+        pass
+
+    def on_monitoring_pulse(self, dev:DeviceBase) -> None:
+        ''' called when 'dev' told every unit to check its update server for new
+        firmware now '''
+        pass
+
+    def on_oneip_link_changed(self, dev:DeviceBase, target:MxrDeviceUid) -> None:
+        ''' called when 'dev' reported its remote control link with the OneIP
+        unit 'target', which it does whether or not that link changed '''
+        pass
+
+    def on_audio_mute_requested(self, dev:DeviceBase, endpoint:int, muted:bool) -> None:
+        ''' called when 'dev' was sent a command it takes, to mute or unmute its
+        audio endpoint 'endpoint' '''
+        pass
+
+    def on_audio_trigger_requested(self, dev:DeviceBase, endpoint:int, active:bool) -> None:
+        ''' called when 'dev' was sent a command it takes, to switch the trigger
+        of its audio endpoint 'endpoint' '''
+        pass
+
+    def on_audio_lock_requested(self, dev:DeviceBase, endpoint:int, locked:bool) -> None:
+        ''' called when 'dev' was sent a command it takes, to lock or unlock the
+        audio source of its audio endpoint 'endpoint' '''
+        pass
+
+    def on_audio_volume_requested(self, dev:DeviceBase, endpoint:int, volume:int) -> None:
+        ''' called when 'dev' was sent a volume for its audio endpoint
+        'endpoint'. No unit acts on it. '''
+        pass
+
+    def on_audio_input_requested(self, dev:DeviceBase, source:AudioChangeSource) -> None:
+        ''' called when 'dev' was sent a command it takes, to route endpoint
+        source_id of device source_uid to endpoint target_id of device
+        target_uid, which are the ends of a route that may only pass through
+        'dev'. Not called for the route it was last asked for. '''
+        pass
+
+    def on_topology_changed(self, dev:DeviceBase, topology:tuple[TopologyEntry, ...]) -> None:
+        ''' called when 'dev' reported another list of devices learnt on its
+        network ports '''
+        pass
+
+    def on_system_status_changed(self, dev:DeviceBase, status:SystemStatus) -> None:
+        ''' called when 'dev' reported another system status '''
+        pass
+
+    def on_installer_id_changed(self, dev:DeviceBase, installer_id:int) -> None:
+        ''' called when 'dev' sent the mesh another installer id '''
+        pass
+
+    def on_setup_status_changed(self, dev:DeviceBase, completed:bool) -> None:
+        ''' called when 'dev' told the mesh its setup is completed, or no longer '''
+        pass
+
+    def on_oneip_tiling_changed(self, dev:DeviceBase, tiling:OneIPTiling) -> None:
+        ''' called when the OneIP output 'dev' reported another video wall
+        window '''
+        pass
+
     def on_rc_type_changed(self, bay:BayBase, rc_type:RCType|None) -> None:
         ''' called when a source remote control type was changed '''
         _LOGGER.debug(f"{bay} rc type changed to {rc_type}")
@@ -5520,6 +5877,13 @@ class MxrCallbacks:
         the unit's input (port 0) or output (port 127) to 'name', an empty one
         asking for the default name. The application answers with
         Remote.set_oneip_unit(); until then the name stays. '''
+        pass
+
+    def on_oneip_unit_hidden_requested(self, port:int, hidden:bool) -> None:
+        ''' called, with Remote(oneip_unit=...), when the mesh asks to hide or
+        show the unit's input (port 0) or output (port 127). The application
+        stores 'hidden' and answers with Remote.set_oneip_unit(); until then
+        the flag stays. '''
         pass
 
     def on_mesh_membership(self, membership:'MeshMembership') -> None:

@@ -39,8 +39,8 @@ class FrameBayHide(FrameBase):
 
     @cached_property
     def hidden(self) -> HiddenStatus:
-        '''New hidden/visible status.'''
-        pl = self.payload_bool(18)
+        '''New hidden/visible status. A unit takes any value but 0 as hidden.'''
+        pl = self.payload_flag(18)
         if (pl is None):
             return HiddenStatus.UNKNOWN
         return HiddenStatus.HIDDEN if pl else HiddenStatus.VISIBLE

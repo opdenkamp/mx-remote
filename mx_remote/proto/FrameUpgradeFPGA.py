@@ -21,5 +21,10 @@ class FrameUpgradeFPGA(FrameBase):
         '''Build the request for transmission.'''
         return FrameBase.construct_base(mxr=mxr, opcode=0x2C)
 
+    def process(self) -> None:
+        '''Report a request from management, the only one units take.'''
+        if ((dev := self.remote_device) is not None) and self.reported_for(None):
+            self.mxr.callbacks.on_video_processor_upgrade_requested(dev)
+
     def __str__(self) -> str:
         return f"v2ip fpga upgrade request from {self.remote_device}"

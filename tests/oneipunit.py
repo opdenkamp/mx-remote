@@ -84,13 +84,15 @@ class Conn:
 
 class Events(mx_remote.MxrCallbacks):
     def __init__(self):
-        self.routes, self.streams, self.names, self.memberships = [], [], [], []
+        self.routes, self.streams, self.names, self.memberships, self.hides = [], [], [], [], []
     def on_oneip_unit_route(self, route):
         self.routes.append(route)
     def on_oneip_unit_streams(self, request):
         self.streams.append(request)
     def on_oneip_unit_name_requested(self, port, name):
         self.names.append((port, name))
+    def on_oneip_unit_hidden_requested(self, port, hidden):
+        self.hides.append((port, hidden))
     def on_mesh_membership(self, membership):
         self.memberships.append(membership)
 
@@ -167,12 +169,13 @@ def case(fn):
 
 BAYS = (bytes([0, 0, 0, 0, 0]) + text('Input 1', 16) + text('Laptop \xe9', 16) + text('no signal', 14) + bytes(6)
         + bytes([0x02, 0x80, 0, 0])
-        + bytes([0x7F, 1, 0, 0xFF, 0xFF]) + text('Output 1', 16) + text('Player', 16) + text('no signal', 14) + bytes(6)
-        + bytes([1, 0, 1, 0]))
+        + bytes([0x7F, 1, 0, 0xFF, 0xFF]) + text('Output 1', 16) + text('Player', 16) + text('no signal', 14) + bytes(2)
+        + bytes([0, 0x40, 0, 0]) + bytes([1, 0, 1, 0]))
 OWN = ME + bytes.fromhex('EA010203 64C30000 EA010204 34120000 EA010205 65C30000')
 STATUS = (bytes([0, 0]) + text('no signal', 14) + bytes(8) + bytes([0x02, 0x80, 0, 0]) + bytes(4)
-          + bytes([0x7F, 0]) + text('no signal', 14) + bytes(8) + bytes([1, 0, 1, 0]) + bytes(4))
-OUT_SIGNAL = bytearray(112); OUT_SIGNAL[100] = 0x7F; OUT_SIGNAL[107] = 0xA0
+          + bytes([0x7F, 0]) + text('no signal', 14) + bytes(4) + bytes([0, 0x40, 0, 0]) + bytes([1, 0, 1, 0]) + bytes(4))
+# The output with no route: decoder disabled, and no scaler word.
+OUT_SIGNAL = bytearray(112); OUT_SIGNAL[100] = 0x7F; OUT_SIGNAL[103] = 0x40
 
 def source_unit(c, n=SOURCE, video='234.9.1.1', audio='234.9.1.2', anc='234.9.1.3', features=D.ONEIP_SOURCE):
     '''Make n known as a OneIP source unit sending to the groups given.'''
@@ -387,12 +390,14 @@ def refusals():
            unit_with(audio=S('234.1.1.1', 50020)), unit_with(anc=S('234.1.1.1', 50020)),
            unit_with(video=S('234.1.1.1', 70000))]
     video = OneIPUnitVideo(16, 1920, 1080, 0, 8)
+    bad.append(OneIPUnit(output=OneIPUnitOutput('Out', OneIPUnitSignal(video, 0))))
     for v, rate in ((OneIPUnitVideo(16, 0, 1080, 0, 8), 60), (OneIPUnitVideo(16, 1920, 0, 0, 8), 60), (video, 0),
                     (OneIPUnitVideo(16, 1920, 1080, 4, 8), 60), (OneIPUnitVideo(16, 1920, 1080, 0, 9), 60)):
         bad.append(unit_with(signal=OneIPUnitSignal(v, rate)))
     good = [OneIPUnit(output=OneIPUnitOutput('\xe9' * 15)), unit_with(anc=S('234.1.1.1', 50021)),
             unit_with(audio=S()), OneIPUnit(OneIPUnitInput('In')),
-            unit_with(signal=OneIPUnitSignal(OneIPUnitVideo(0, 1, 1, 3, 16), 1))]
+            unit_with(signal=OneIPUnitSignal(OneIPUnitVideo(0, 1, 1, 3, 16), 1)),
+            OneIPUnit(output=OneIPUnitOutput('Out', OneIPUnitSignal(video, 60)))]
     c = Client(unit_with())
     for unit in bad:
         assert refused(oneip_unit=unit), unit
@@ -464,6 +469,71 @@ def the_signal_byte_for_byte():
     assert details is not None, 'no signal details'
     assert (details.width, details.height, details.interlaced, details.bpp) == (1366, 768, True, 16), details
     assert '59.94Hz' in bay.signal_type, bay.signal_type
+
+def output_words(frames):
+    """The output's signal text and type, and its status word in each frame."""
+    bays, status = payload(frames, 0x02)[61:], payload(frames, 0x39)[32:]
+    report = payloads(frames, 0x31)[-1]
+    assert bays[37:53] == status[2:18], (bays[37:53].hex(), status[2:18].hex())
+    return bays[37:53], [struct.unpack('<I', w)[0] for w in (bays[53:57], status[20:24], report[102:106])], report
+
+ROUTE = OneIPUnitRoute(OneIPUnitStreams(U(bytes(16)), S('234.9.1.1', 50020), S(), S('234.9.1.3', 50021)), U(bytes(16)))
+SILENT = text('no signal', 14) + bytes(2)
+
+@case
+def the_output_signal_byte_for_byte():
+    c = Client()
+    playing = OneIPUnit(INPUT, OneIPUnitOutput('Player', SIGNAL))
+    # Without a route a signal given is not reported.
+    assert c.mx.set_oneip_unit(playing)
+    seen, words, report = output_words(c.take())
+    assert seen == SILENT and words == [0x4000] * 3, (seen, words)
+    assert report == bytes(OUT_SIGNAL), report.hex()
+    # A route reports it at once.
+    assert c.mx.set_oneip_unit_route(ROUTE)
+    seen, words, report = output_words(c.take())
+    assert seen == text('1920x1080', 14) + bytes([0x10, 0x52]) and words == [0x18] * 3, (seen, words)
+    want = bytearray(112)
+    want[2], want[3], want[4] = 0x67, 0x18, 0x0A
+    want[34], want[35], want[36:40] = 1, 2, bytes.fromhex('80BB0000')
+    want[40:43] = bytes([0x10, 2, 0x0A])
+    want[48] = 0x3C
+    want[58:60], want[68:70] = bytes.fromhex('8007'), bytes.fromhex('3804')
+    want[100], want[102], want[107] = 0x7F, 0x18, 0xA0
+    assert report == bytes(want), report.hex()
+    # A route that plays nothing.
+    assert c.mx.set_oneip_unit(BOTH)
+    seen, words, report = output_words(c.take())
+    want = bytearray(112)
+    want[100], want[107] = 0x7F, 0xA0
+    assert seen == SILENT and words == [0] * 3 and report == bytes(want), (seen, words, report.hex())
+    # The input's words say nothing of the output's.
+    c.mx.set_oneip_unit(playing)
+    frames = c.take()
+    assert payload(frames, 0x02)[53:57] == bytes(4) and payload(frames, 0x39)[20:24] == bytes(4)
+    assert payloads(frames, 0x31)[0] == bytes(112)
+
+@case
+def hidden_bays():
+    c = Client()
+    for inp, out in ((True, False), (False, True)):
+        assert c.mx.set_oneip_unit(OneIPUnit(OneIPUnitInput(INPUT.name, INPUT.video, INPUT.audio, INPUT.anc, hidden=inp),
+                                             OneIPUnitOutput('Player', hidden=out)))
+        frames = c.take()
+        assert opcodes(frames) == WHOLE, opcodes(frames)
+        want = [2 if inp else 0] * 3
+        have = [struct.unpack('<I', w)[0] for w in (payload(frames, 0x02)[53:57], payload(frames, 0x39)[20:24],
+                                                    payloads(frames, 0x31)[0][102:106])]
+        assert have == want, (inp, have)
+        assert output_words(frames)[1] == [0x4002 if out else 0x4000] * 3, out
+    # Beside a signal.
+    c.mx.set_oneip_unit(OneIPUnit(OneIPUnitInput(INPUT.name, INPUT.video, INPUT.audio, INPUT.anc, SIGNAL, True),
+                                  OneIPUnitOutput('Player', SIGNAL, True)))
+    c.mx.set_oneip_unit_route(ROUTE)
+    frames = c.take()
+    frames = frames[len(frames) - len(WHOLE) - 1:]
+    assert payload(frames, 0x39)[20:24] == bytes([0x0A, 0, 0, 0])
+    assert output_words(frames)[1] == [0x1A] * 3
 
 @case
 def a_signal_request():
@@ -712,6 +782,35 @@ def a_rename():
     c = member(unit=OneIPUnit(output=OUTPUT))
     rename(c, 0, 'Desk')
     assert c.events.names == []
+
+# -------------------------------------------------------------- hiding
+
+def hide(c, port, hidden, sender=CTRL, target=ME, size=24):
+    c.rx(sender, 0x27, (target + struct.pack('<H', port) + bytes([hidden]) + bytes(8))[:size])
+
+@case
+def a_hide():
+    c = member()
+    hide(c, 0, 1)
+    hide(c, 127, 0)
+    assert c.events.hides == [(0, True), (127, False)], c.events.hides
+    assert c.mx.oneip_unit == BOTH and c.take() == []
+    hide(c, 16, 1)
+    hide(c, 0, 1, sender=STRANGER)
+    hide(c, 0, 1, target=OTHER)
+    hide(c, 0, 1, size=23)
+    assert len(c.events.hides) == 2, c.events.hides
+    c.hello(STRANGER, D.MANAGER)
+    hide(c, 127, 1, sender=STRANGER)
+    assert c.events.hides[-1] == (127, True)
+    hide(c, 127, 2)
+    assert c.events.hides[-1] == (127, True) and len(c.events.hides) == 4, c.events.hides
+    for unit, own, other in ((OneIPUnit(output=OUTPUT), 127, 0), (OneIPUnit(INPUT), 0, 127)):
+        c = member(unit=unit)
+        hide(c, other, 1)
+        assert c.events.hides == []
+        hide(c, own, 1)
+        assert c.events.hides == [(own, True)]
 
 # -------------------------------------------------------------- membership
 

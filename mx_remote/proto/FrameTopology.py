@@ -9,38 +9,24 @@
 from functools import cached_property
 
 from .FrameBase import FrameBase
+from ..Interface import TopologyEntry
 from ..Uid import MxrDeviceUid
 import struct
 
 # Each entry is a uid and a u32 port mask, padded to 24 bytes.
 _ENTRY_SIZE = 24
 
-class TopologyEntry:
-    '''Single entry in the topology map: a device's uid, and the mask of the
-    sender's switch ports its MAC address was learnt on.'''
-    def __init__(self, uid:MxrDeviceUid, mask:int):
-        self.uid = uid
-        self.mask = mask
-
-    def __str__(self) -> str:
-        return f"{self.uid} mask {self.mask}"
-
-    def __repr__(self) -> str:
-        return str(self)
-
 class FrameTopology(FrameBase):
     '''Network topology data listing all known devices and their connectivity.'''
     @cached_property
-    def topology(self) -> list[TopologyEntry]:
+    def topology(self) -> tuple[TopologyEntry, ...]:
         '''List of topology entries parsed from the payload.'''
         topo = []
-        data = self.payload
-        if (data is None):
-            return []
+        data = self.payload or b''
         while len(data) >= _ENTRY_SIZE:
             topo.append(TopologyEntry(MxrDeviceUid(data[0:16]), struct.unpack('<L', data[16:20])[0]))
             data = data[_ENTRY_SIZE:]
-        return topo
+        return tuple(topo)
 
     @cached_property
     def topology_user_string(self) -> list[str]:

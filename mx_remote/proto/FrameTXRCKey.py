@@ -9,7 +9,7 @@
 from functools import cached_property
 from .FrameBase import FrameBase
 from .Constants import RCKey
-from ..Interface import BayBase, DeviceBase, DeviceRegistry
+from ..Interface import BayBase, DeviceBase, DeviceRegistry, _wire_enum
 from ..Uid import MxrDeviceUid
 
 # mxr_tx_key_data wire layout, identical to mxr_tx_action_data (0x0E) with a key
@@ -60,11 +60,12 @@ class FrameTXRCKey(FrameBase):
             return None
 
     def process(self) -> None:
-        '''No-op: a request to a target, not a report of something that happened.
-
-        The target announces the key it actually emitted as RC_KEY (0x0B).
-        '''
-        pass
+        '''Report the request. The target announces the key it actually emitted
+        as RC_KEY (0x0B).'''
+        port, key = self.payload_u16(16), self.payload_u16(18)
+        if ((dev := self.remote_device) is not None) and ((target := self.target_uid) is not None) \
+                and (port is not None) and (key is not None):
+            self.mxr.callbacks.on_key_transmit_requested(dev, target, port, _wire_enum(RCKey, key))
 
     def __str__(self) -> str:
         target = self.bay if (self.bay is not None) else self.target_uid

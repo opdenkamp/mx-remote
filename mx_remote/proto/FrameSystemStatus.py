@@ -8,6 +8,7 @@
 
 from ..compat import override
 from .FrameBase import FrameBase
+from ..Interface import SystemStatus
 
 class FrameSystemStatus(FrameBase):
     '''System status report from a device.'''
@@ -15,10 +16,10 @@ class FrameSystemStatus(FrameBase):
     def process(self) -> None:
         '''Update the local device cache with the system status, which a unit
         reports only about itself.'''
-        if (self.payload_uuid(0) != self.remote_id):
+        if (self.payload_uuid(0) != self.remote_id) or ((status := self.status) is None):
             return
         if ((dev := self.remote_device) is not None):
-            dev.on_mxr_update(self)
+            dev.on_mxr_update(SystemStatus(status, self.message or ''))
 
     @property
     def status(self) -> int|None:

@@ -52,17 +52,26 @@ print(ep.features, ep.status, ep.audio_locked)
 
 # keep the endpoint's audio source when the video route changes
 await device.set_audio_endpoint_locked(1, True)
+await device.set_audio_endpoint_muted(1, True)
+await device.set_audio_endpoint_trigger(1, True)
 ```
 
-Only an endpoint whose features include `FEATURE_AUDIO_LOCK` is written, since
-the device ignores the rest. Once the frame is away `audio_locked` reads the new
-lock, until the device reports its endpoints again. A report whose only change
-is a status, the routing, the device's own address or its AES67 export fires
-the device's callbacks.
+Each switch is sent only to an endpoint whose features include its bit, since
+the device ignores the rest. Once the frame is away `status` and `audio_locked`
+read the new state, until the device reports its endpoints again. A report
+whose only change is a status, the routing, the device's own address or its
+AES67 export fires the device's callbacks.
 
 `device.audio_endpoints.address` is the device's own address and HTTP port, as
 its report gives them. `device.audio_reported` is when its last report was
 taken, as `time.time()` read it.
+
+The commands other devices send to an audio endpoint reach
+`on_audio_mute_requested`, `on_audio_trigger_requested`,
+`on_audio_lock_requested`, `on_audio_volume_requested` and
+`on_audio_input_requested`, where `dev` is the device that must act, not the
+sender. Only a command it takes is reported, and what came of it is in its next
+report.
 
 ### AES67 export
 

@@ -22,7 +22,7 @@ class UtpCableStatusImpl(UtpCableStatus):
 
     @property
     def polarity(self) -> bool:
-        return (self._data[0] == 1)
+        return (self._data[0] != 0)
 
     @property
     def pair(self) -> int:

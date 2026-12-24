@@ -45,6 +45,8 @@ class FrameDiscover(FrameBase):
         from a peer it has heard a hello from.'''
         if (self.target_uid is None) or (self.target_uid == self.mxr.uid):
             self.mxr.on_mxr_update(self)
+            if ((dev := self.remote_device) is not None):
+                self.mxr.callbacks.on_discover_request(dev)
 
     def __str__(self) -> str:
         if (self.target_uid is None):

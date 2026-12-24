@@ -23,6 +23,17 @@ for port_id, port_status in device.network_status.items():
 `uplink` and `video_link` are read from protocol 0x22; an older report marks
 neither.
 
+## Traffic
+
+`mx.frames_received` counts the frames of other devices since the client was
+made. When it rises while `mx.remotes` stays empty, traffic arrives and the
+client's own does not get answered, as with the wrong `local_ip`.
+
+`await device.request_signal_status()` has a device report its bays' signals
+now, `await mx.request_all_signal_status()` every device, and
+`await mx.send_monitoring_pulse()` has every unit check its update server for
+new firmware.
+
 ## CLI Application
 
 The `mxr` console application is installed with the package. It discovers devices and logs all received frames in human-readable form.

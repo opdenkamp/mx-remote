@@ -83,6 +83,26 @@ await bay.select_edid_profile(EdidProfile.TEMPLATE_4K_HDR_7_1)
 await bay.select_edid_profile(EdidProfile.LOWEST_COMMON_DENOMINATOR)
 ```
 
+## Reading EDIDs
+
+Ask a OneIP unit for the EDID of the display on its output, or for the one its
+input presents to the source:
+
+```python
+await device.request_edid(output=True)
+
+def on_edid_received(self, dev, output, edid):   # on your MxrCallbacks
+    print(f"{dev} {'output' if output else 'input'}: {edid.hex()}")
+
+device.edid(output=True)    # the 256 bytes last reported, None before
+```
+
+- Only OneIP units answer. A matrix or an amplifier ignores the request, and
+  nothing reports that no answer comes.
+- A reply another client asked for is kept and reported too.
+- `on_edid_requested(dev, target, output)` reports every request seen. The
+  library answers none.
+
 ## Bay Content
 
 A unit with a source driver, such as the Sky Q one, reports what the source on

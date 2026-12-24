@@ -32,6 +32,7 @@ PROAMP8_CAP = 0x22
 # handler for it, so no stamp would reach one, and each is stamped exactly at its
 # row rather than above it.
 ABOVE_CAP = {
+    0x49: 'V2IP_VIDEOWALL',
     0x4A: 'SYS_PING',
     0x4B: 'TIME_ZONE',
     0x4C: 'V2IP_SETTINGS_ALL',

@@ -27,7 +27,7 @@ class FrameConnectStatus(FrameBase):
     @cached_property
     def connected(self) -> ConnectStatus:
         '''New connected / signal detect status.'''
-        pl = self.payload_bool(1)
+        pl = self.payload_flag(1)
         if (pl is not None):
             return ConnectStatus.CONNECTED if pl else ConnectStatus.DISCONNECTED
         return ConnectStatus.UNKNOWN
@@ -56,7 +56,7 @@ class FrameConnectStatus(FrameBase):
     def process(self) -> None:
         '''Update the local device cache with the connect status.'''
         bay = self.bay
-        if (bay is not None):
+        if (bay is not None) and (self.connected != ConnectStatus.UNKNOWN):
             bay.on_mxr_update(ConnectReport(self.connected, self.p8_device))
 
     def __str__(self) -> str:

@@ -11,7 +11,7 @@ from functools import cached_property
 from ..compat import override
 from .FrameBase import FrameBase
 from .Constants import decode_enum
-from ..Interface import MxrDeviceUid, DeviceBase, DeviceRegistry
+from ..Interface import MxrDeviceUid, DeviceBase, DeviceRegistry, _wire_enum
 from .Multiviewer import *
 import logging
 
@@ -189,10 +189,9 @@ _PARAMS_OFFSET = 24
 # side of it. The version is readable over HTTP from the device, which is a
 # different transport and a different decision.
 
-# One past the last byte a status report is read at, which is the remote-control
-# source. The module refuses a report shorter than its settings struct; this is
-# the same refusal expressed in terms of what we read.
-_STATUS_MIN_SIZE = 187
+# The shortest status taken: the parameters' offset and the whole settings
+# struct, 168 bytes. Its last field ends at 187, and the rest is padding.
+_STATUS_MIN_SIZE = 192
 
 class FrameV2IPMultiviewer(FrameBase):
     '''OneIP multiviewer command and status frame.'''
@@ -236,6 +235,14 @@ class FrameV2IPMultiviewer(FrameBase):
             return bytes()
         return pl
 
+    def _report(self) -> None:
+        '''Hand a status, or a command its target takes, to the callbacks.'''
+        op, target = self.payload_u8(16), self.target_uid
+        if ((dev := self.remote_device) is None) or (op is None) or (target is None):
+            return
+        if (op == MultiviewerOpcode.STATUS) or self.taken_by(target):
+            self.mxr.callbacks.on_multiviewer_command(dev, target, _wire_enum(MultiviewerOpcode, op), self.params)
+
     @override
     def process(self) -> None:
         '''Update the local device cache with multiviewer configuration.
@@ -250,6 +257,7 @@ class FrameV2IPMultiviewer(FrameBase):
         # nothing" and replaces a good cached status with that. Length is the
         # only thing separating it from a device genuinely reporting nothing,
         # and the module itself refuses the same frame.
+        self._report()
         if (self.opcode != MultiviewerOpcode.STATUS) or (self.payload is None):
             return
         if (len(self.payload) < _STATUS_MIN_SIZE):

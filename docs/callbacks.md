@@ -72,6 +72,38 @@ Available callback methods:
 | `on_mirror_status_changed` | bay mirroring changed |
 | `on_filter_status_changed` | bay filtering changed |
 | `on_edid_profile_changed` | EDID profile changed |
+| `on_edid_received` | a device reported an EDID, changed or not |
+| `on_edid_requested` | a device asked a unit for an EDID |
+| `on_discover_request` | a device asked every device, or this client, to announce itself |
+| `on_set_route_requested` | a device asked a device to route one of its outputs |
+| `on_key_transmit_requested` | a device asked a device to send a remote control key |
+| `on_action_transmit_requested` | a device asked a device to perform a remote control action |
+| `on_ir_transmit_requested` | a device asked a device to send an infrared signal |
+| `on_bay_name_change_requested` | a device asked a device to rename a bay |
+| `on_edid_profile_change_requested` | a device asked a device to change its EDID profile |
+| `on_reboot_requested` | a device asked one device, or every one, to reboot |
+| `on_factory_reset_requested` | a device asked one device, or every one, for a factory reset |
+| `on_video_processor_upgrade_requested` | management asked every OneIP unit to flash its video processor |
+| `on_unit_command_requested` | a device sent a unit a command, such as an IP configuration |
+| `on_power_save_requested` | a device asked OneIP units to enter or leave power save |
+| `on_detect_bays_requested` | a device asked OneIP units to detect their bays |
+| `on_video_wall_requested` | a device asked a OneIP output to preview, store or revert a video wall window |
+| `on_multiviewer_command` | a multiviewer was sent a command, or reported its status |
+| `on_volume_step` | the volume up or down button was pressed for a bay |
+| `on_audio_clip` | an amplifier reported clipping on a bay |
+| `on_ir_captured` | a bay received an infrared signal |
+| `on_monitoring_pulse` | a device told every unit to check for new firmware |
+| `on_oneip_link_changed` | a device reported its remote control link with a OneIP unit |
+| `on_audio_mute_requested` | a device was asked to mute an audio endpoint |
+| `on_audio_trigger_requested` | a device was asked to switch the trigger of an audio endpoint |
+| `on_audio_lock_requested` | a device was asked to lock the source of an audio endpoint |
+| `on_audio_volume_requested` | a device was sent a volume for an audio endpoint |
+| `on_audio_input_requested` | a device was asked for another audio route |
+| `on_topology_changed` | a device reported another list of devices learnt on its network ports |
+| `on_system_status_changed` | a device reported another system status |
+| `on_installer_id_changed` | a device sent the mesh another installer id |
+| `on_setup_status_changed` | a device told the mesh its setup is completed, or no longer |
+| `on_oneip_tiling_changed` | a OneIP output reported another video wall window |
 | `on_rc_type_changed` | remote control type changed |
 | `on_amp_zone_settings_changed` | amplifier zone settings changed |
 | `on_amp_dolby_settings_changed` | amplifier Dolby settings changed |
@@ -84,6 +116,7 @@ Available callback methods:
 | `on_oneip_unit_route` | with `Remote(oneip_unit=...)`: the mesh routed the unit's output |
 | `on_oneip_unit_streams` | with `Remote(oneip_unit=...)`: the mesh asks the unit's input to move its streams |
 | `on_oneip_unit_name_requested` | with `Remote(oneip_unit=...)`: the mesh asks to rename the unit's input or output |
+| `on_oneip_unit_hidden_requested` | with `Remote(oneip_unit=...)`: the mesh asks to hide or show the unit's input or output |
 | `on_mesh_membership` | with `Remote(oneip_unit=...)`: the mesh moved the unit to another controller or token |
 
 You can also register per-device and per-bay callbacks:
@@ -102,6 +135,24 @@ bay.register_callback(on_bay_changed)
 device.unregister_callback(on_device_changed)
 bay.unregister_callback(on_bay_changed)
 ```
+
+## Requests other devices send
+
+The `_requested` callbacks report what one device asks of another, for an
+application that follows or logs the mesh, or that stands in for a unit itself:
+
+- `dev` is the device asking. `target` is the one asked, `None` for every one.
+  The `on_audio_..._requested` ones differ: their `dev` is the device asked.
+- A request for another device is reported whoever sent it, also when that
+  device goes on to refuse it. `on_bay_name_change_requested`,
+  `on_multiviewer_command` and the audio ones report only what the target takes.
+- A request for this client, or for every device, to change its EDID profile,
+  power save, IP configuration or video processor, to reboot or to reset, is
+  reported only from management: the controller this client follows, or a
+  device announcing `DeviceFeature.MANAGER`.
+- Every request is reported, repeats included except for an audio route. It
+  changes no state: what came of it arrives in the target's own reports.
+- The library answers only a discover, with this client's announcement.
 
 ## Application messages
 

@@ -16,7 +16,7 @@ from ..Uid import MxrDeviceUid
 from ..Interface import (DeviceBase, DeviceRegistry, DeviceOneIPDetails, DeviceOneIPScalingSettings,
                          DeviceOneIPSink, OneIPAudioFormat, OneIPDeviceSettings, OneIPDscpConfig,
                          OneIPDownmix, OneIPDownmixStatus, OneIPPowerSaveSchedule, OneIPPtpMessages, OneIPPtpState,
-                         OneIPStreamSource, OneIPVlan, _wire_enum)
+                         OneIPStreamSource, OneIPTiling, OneIPVlan, _wire_enum)
 from .Constants import (ONEIP_DEVICE_SETTINGS_BLOCK, ONEIP_LOCALE_MAX, ONEIP_DEVICE_SETTINGS_PTP, OneIPDownmixLevel, OneIPDownmixMode, OneIPPtpFlag, OneIPPtpLock, OneIPPtpMode, OneIPDeviceSetting, OneIPVideoProcessorFeature, OneIPVlanFlag, MXR_SCALING_FLAG_AUTO_SCALING,
                         MXR_SCALING_FLAG_MODE_VALID,
                         MXR_SCALING_FLAG_OPTIONS_VALID, MXR_SCALING_FLAG_OPTIONS2_VALID,
@@ -104,8 +104,8 @@ from .V2IPConfig import V2IPStreamSourceImpl, parse_v2ip_av_source
 # for the bit: release builds use low majors while development builds use major
 # 10 and above, so a numeric compare orders the two families wrongly.
 #
-# Nothing here caches tiling. Test the uid if that changes, or a controller
-# write will wipe every sink's cached wall window.
+# Only an output's own frame moves its tiling here: an output may refuse a
+# window a controller writes, and reports none it refused.
 _CONFIG_BASE_SIZE   = 64
 '''The configuration as it was before the tiling window was appended to it,
 which is the shortest whole one any sender emits. Every field ahead of the
@@ -115,6 +115,8 @@ in full rather than refused: it is a complete configuration, just an older one.
 Shorter than this is a frame no device acts on, and the fields it does carry are
 not worth holding a configuration nothing else believes in.'''
 
+_TILING_OFFSET      = 64
+'''The tiling window: the uid that marks it as carried, then its origin and size.'''
 _BASE_SIZE          = 88
 _OPTIONS_SIZE       = 32
 _WITH_OPTIONS_SIZE  = _BASE_SIZE + _OPTIONS_SIZE
@@ -692,6 +694,15 @@ class FrameV2IPDeviceConfiguration(FrameBase):
         return OneIPDownmix(mode=_wire_enum(OneIPDownmixMode, mode), level=_wire_enum(OneIPDownmixLevel, level),
                             lfe=lfe, status=OneIPDownmixStatus(state=state, channels=channels))
 
+    @cached_property
+    def tiling(self) -> OneIPTiling|None:
+        '''The video wall window the frame carries, None when it carries none:
+        in a frame too short to hold one, or without the uid that marks it.'''
+        p = self.payload or b""
+        if (len(p) < _BASE_SIZE) or not any(p[_TILING_OFFSET:_TILING_OFFSET + 16]):
+            return None
+        return OneIPTiling(*struct.unpack_from('<4H', p, _TILING_OFFSET + 16))
+
     @property
     def carries_locale(self) -> bool:
         '''Whether the frame is long enough to say whether it carries a locale.'''
@@ -744,6 +755,8 @@ class FrameV2IPDeviceConfiguration(FrameBase):
             dev.on_mxr_update(ptp)
         if self.carries_downmix:
             dev.on_mxr_update(self)
+        if self.target_self and ((tiling := self.tiling) is not None):
+            dev.on_mxr_update(tiling)
 
     def __str__(self) -> str:
         sink_str = f" sink=[{self.sink}]" if (self.sink is not None) else ""

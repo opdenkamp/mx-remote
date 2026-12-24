@@ -167,6 +167,21 @@ class FrameBase:
             return True
         return (subject is not None) and (subject.protocol < MANAGEMENT_ONLY_SINCE)
 
+    def reported_for(self, target:MxrDeviceUid|None) -> bool:
+        '''Whether a request naming target, None for every device, is reported:
+        always when it names another device, and for this client only from a
+        sender that is management to it.'''
+        if (target is not None) and (target != self.mxr.uid):
+            return True
+        return self.mxr.managed_by(self.remote_id)
+
+    def taken_by(self, target:MxrDeviceUid) -> bool:
+        '''Whether the device target, which may be this client, takes a command
+        from this frame's sender, as takes_command() says.'''
+        if (target == self.mxr.uid):
+            return self.mxr.managed_by(self.remote_id)
+        return self.takes_command(self.mxr.get_by_uid(target))
+
     def command_subject(self, subject_uid:MxrDeviceUid|None) -> DeviceBase|None:
         '''The device a command naming subject_uid is about, as config_subject()
         finds it, except that a unit on released firmware takes one from any
@@ -233,7 +248,14 @@ class FrameBase:
         return self.header.payload_u8(idx=idx)
 
     def payload_bool(self, idx:int) -> bool|None:
+        '''A flag a unit compares with 1: any other value is false.'''
         return self.header.payload_bool(idx=idx)
+
+    def payload_flag(self, idx:int) -> bool|None:
+        '''A flag a unit tests for truth: any value but 0 is true, None when
+        the payload ends before it.'''
+        value = self.payload_u8(idx=idx)
+        return None if (value is None) else (value != 0)
 
     def payload_u16(self, idx:int=0) -> int|None:
         return self.header.payload_u16(idx=idx)

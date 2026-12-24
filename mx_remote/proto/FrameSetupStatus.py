@@ -33,5 +33,10 @@ class FrameSetupStatus(FrameBase):
         value = self.payload_u8(0)
         return None if (value is None) else (value != 0)
 
+    def process(self) -> None:
+        '''Keep the status with the device that sent it.'''
+        if ((dev := self.remote_device) is not None):
+            dev.on_mxr_update(self)
+
     def __str__(self) -> str:
         return f"setup status from {self.remote_device}: completed={self.setup_completed}"

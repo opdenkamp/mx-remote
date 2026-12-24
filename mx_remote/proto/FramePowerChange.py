@@ -20,7 +20,7 @@ class FramePowerChange(FrameBase):
     @cached_property
     def power(self) -> bool|None:
         '''New power status.'''
-        return self.payload_bool(1)
+        return self.payload_flag(1)
 
     def process(self) -> None:
         '''Update the local device cache with the new power status.'''

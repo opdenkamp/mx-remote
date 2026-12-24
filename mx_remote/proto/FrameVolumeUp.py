@@ -19,8 +19,9 @@ class FrameVolumeUp(FrameBase):
         return self.payload_bay(device=self.remote_device, idx=0)
 
     def process(self) -> None:
-        '''No-op; volume up events are handled elsewhere.'''
-        pass
+        '''Report the press. The bay's volume report carries what came of it.'''
+        if ((bay := self.bay) is not None):
+            self.mxr.callbacks.on_volume_step(bay, True)
 
     def __str__(self) -> str:
         return f"volume up bay: {self.bay}"

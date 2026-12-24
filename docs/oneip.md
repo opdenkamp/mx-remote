@@ -933,8 +933,28 @@ output ignores, without a word, a window whose `pos_x` is not a multiple of
 `ONEIP_TILING_X_STEP` (64), whose width is not a multiple of
 `ONEIP_TILING_WIDTH_STEP` (4), or whose sides are under `ONEIP_TILING_MIN` (64),
 so the library refuses those before sending. The output keeps a window in
-memory only and does not report it: a reboot, a stream restart or a change of
-source format drops it.
+memory only: a reboot, a stream restart or a change of source format drops it.
+
+An output running the video wall module, which `device.supports_video_wall`
+says, keeps a window of its own, so set it there instead:
+
+```python
+window = mx_remote.VideoWallWindow(pos_x=1920, pos_y=0, width=1920, height=1080,
+                                   raster_width=3840, raster_height=2160)
+await output.set_oneip_video_wall(window)               # a preview
+await output.set_oneip_video_wall(window, store=True)   # kept across restarts
+await output.revert_oneip_video_wall()                  # back to the stored one
+```
+
+The raster is the size of the picture the window was drawn against. A window
+the output cannot show is refused before sending, as an older module stores
+such a window all the same and keeps it through a power cycle.
+
+`output.oneip_tiling` is the window the output last reported showing (a
+`OneIPTiling`), None before, and `on_oneip_tiling_changed` reports a change. It
+follows the output's own report alone: between a `set_oneip_tiling()`, of this
+or another client, and the output's next report it still reads the old window.
+The Rust crate shows the requested window in between.
 
 Every unit reports its remote control settings itself, periodically and right
 after a change, and `unit.rc_settings` holds the last report (an `RCSettings`).
@@ -1235,8 +1255,8 @@ mx = Remote(mesh_device=True, serial='APP0123456789', oneip_unit=unit,
 - `mesh_device` is required; `dedicated_controller` is refused.
 
 The library keeps the unit's state and speaks for it on the wire. Playing a
-route, sending the streams, storing the membership and the names are the
-application's.
+route, sending the streams, storing the membership, the names and the hidden
+flags are the application's.
 
 ### What it sends
 
@@ -1251,16 +1271,29 @@ Its hello announces `CONFIG_INITIALISED`, `ONEIP_SOURCE` for an input,
 it follows a controller. It never announces `MANAGER` or `MESH_MASTER`. The
 last hello `close()` sends carries `STATUS_REBOOTING`.
 
-`set_oneip_unit()` describes it anew: new names, streams or signal go out at
-once, and nothing when nothing changed. Its input or output cannot come or go.
+`set_oneip_unit()` describes it anew: new names, streams, signals or hidden
+flags go out at once, and nothing when nothing changed. Its input or output
+cannot come or go.
 
 ```python
 mx.set_oneip_unit(OneIPUnit(
     input=OneIPUnitInput('Laptop', video=..., audio=..., anc=...,
                          signal=OneIPUnitSignal(OneIPUnitVideo(svd=16, width=1920, height=1080,
                                                                colour=0, bpp=8), frame_rate=60)),
-    output=OneIPUnitOutput('Player')))
+    output=OneIPUnitOutput('Player', signal=..., hidden=False)))
 ```
+
+An output's `signal` is the format it drives, with the audio and the HDR flag
+it receives, and `None` while it plays nothing. Without a route the mesh is told
+of no signal, whatever `signal` holds. The output's status says:
+
+| Output | Status |
+|---|---|
+| no route | `DECODER_DISABLED` |
+| a route, no signal | none of the three |
+| a route and a signal | `SIGNAL_DETECTED`, `HPD_DETECTED` |
+
+`hidden` on an input or output adds `HIDDEN`.
 
 ### What it takes from the mesh
 
@@ -1272,6 +1305,7 @@ announcing `MANAGER`, unless frame authentication withheld its authority.
 | a route of the output | `on_oneip_unit_route(route)`, `None` for nothing | plays `route.streams`, the sound from `route.audio_source` |
 | new stream groups, new ones picked, or automatic ones | `on_oneip_unit_streams(request)` | moves its streams, then `set_oneip_unit()` |
 | a rename of port 0 or 127, `''` for the default name | `on_oneip_unit_name_requested(port, name)` | `set_oneip_unit()` with the name |
+| hiding or showing port 0 or 127 | `on_oneip_unit_hidden_requested(port, hidden)` | stores it, then `set_oneip_unit()` with the flag |
 | a new controller or token | `on_mesh_membership(membership)` | stores it for `Remote(mesh_membership=...)` |
 
 A route names the unit whose streams it plays, zero when no known unit sends
@@ -1285,8 +1319,8 @@ leaving tells the old controller, signed while the mesh keys are still held.
 The controller it already follows only reports the membership again. No
 callback follows either.
 
-Not built: the output's own signal, a number for another output's audio
-return, and leaving a controller that stops being one.
+Not built: a number for another output's audio return, and leaving a
+controller that stops being one.
 
 ```{eval-rst}
 .. autoclass:: mx_remote.OneIPUnit
