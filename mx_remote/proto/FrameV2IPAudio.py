@@ -557,6 +557,12 @@ class AudioChangeSourceImpl(AudioChangeSource):
     def __repr__(self) -> str:
         return str(self)
 
+def _audio_param_on(data:FrameBase) -> bool|None:
+    '''The value of a mute, trigger or lock command: a u32, on when any bit is
+    set, as a unit reads it.'''
+    value = data.payload_u32(idx=24)
+    return None if (value is None) else (value != 0)
+
 class AudioMute:
     '''Parsed audio mute state for an endpoint.'''
     def __init__(self, data:FrameBase) -> None:
@@ -568,7 +574,7 @@ class AudioMute:
 
     @cached_property
     def mute(self) -> bool|None:
-        return self.data.payload_bool(idx=24)
+        return _audio_param_on(self.data)
 
     def __str__(self) -> str:
         return f"mute endpoint {self.endpoint}: {self.mute}"
@@ -584,7 +590,7 @@ class AudioTrigger:
 
     @cached_property
     def trigger(self) -> bool|None:
-        return self.data.payload_bool(idx=24)
+        return _audio_param_on(self.data)
 
     def __str__(self) -> str:
         return f"trigger endpoint {self.endpoint}: {self.trigger}"
@@ -617,7 +623,7 @@ class AudioLock:
 
     @cached_property
     def locked(self) -> bool|None:
-        return self.data.payload_bool(idx=24)
+        return _audio_param_on(self.data)
 
     def __str__(self) -> str:
         return f"lock endpoint {self.endpoint}: {self.locked}"

@@ -69,10 +69,10 @@ def got(sender, payload):
     rx(sender, payload)
     return events.seen[:]
 for sub, name in ((1, 'mute'), (2, 'trigger'), (6, 'lock')):
-    for value in (0, 1):
-        assert got(MANAGER, param(sub, UNIT, 0x0102, value)) == [(name, UNIT, 0x0102, value == 1)], events.seen
+    for value in (0, 1, 2, 0x100, 0x80000000):
+        assert got(MANAGER, param(sub, UNIT, 0x0102, value)) == [(name, UNIT, 0x0102, value != 0)], events.seen
         assert got(PLAIN, param(sub, UNIT, 0x0102, value)) == [], f'{name}: a command the unit refuses'
-        assert got(PLAIN, param(sub, OLD, 0x0102, value)) == [(name, OLD, 0x0102, value == 1)], events.seen
+        assert got(PLAIN, param(sub, OLD, 0x0102, value)) == [(name, OLD, 0x0102, value != 0)], events.seen
     assert got(MANAGER, param(sub, UNIT, 3, 1)[:27]) == [], f'{name}: a frame short of its value'
     assert got(MANAGER, param(sub, STRANGER, 3, 1)) == [], f'{name}: a unit not heard'
     assert got(UNIT, param(sub, UNIT, 3, 1)) == [], f'{name}: from the unit itself, which is not management'
