@@ -135,6 +135,10 @@ the measured size for a stream whose mode the CTA table lacks. The bay config
 snapshot, which `video_details` falls back to, carries no size or flags, and
 leaves them None.
 
+`signal_mode` is that snapshot as the unit sent it: `svd`, `color`, `bpp` and
+`non_int`, or None while it names no signal. It follows the bay configuration
+alone, so it can be older than the other two.
+
 A unit reports the Pulse-Eight device connected to a bay, such as an amplifier
 on a matrix output, in the long form of its connect frame:
 

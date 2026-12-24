@@ -955,6 +955,14 @@ class Bay(BayBase):
 
     @property
     @override
+    def signal_mode(self) -> MxrSignalType|None:
+        if ((owner := self.mesh_owner) is not None):
+            return owner.signal_mode
+        mode = self._signal_snapshot
+        return mode if (mode is not None) and mode.is_set and (mode.value != 0) else None
+
+    @property
+    @override
     def signal_type(self) -> str:
         '''Video/audio signal type.'''
         if ((owner := self.mesh_owner) is not None):

@@ -758,12 +758,19 @@ async def refused():
 asyncio.run(refused())
 assert len(wire.sent) == before, 'a refused call sent something'
 for clash in ({'target_ip': '1.2.3.4'}, {'mesh_device': True}, {'dedicated_controller': True}, {'osd_sync': True},
-              {'announce_interfaces': ['eth1']}):
+              {'announce_interfaces': ['eth1']}, {'capture_hello_mac': True}):
     try:
         mx_remote.Remote(open_connection=False, proxy=CFG, **clash)
     except ValueError:
         continue
     raise AssertionError(f'{clash} was taken with a proxy')
+import netifaces
+loop = next((n for n in netifaces.interfaces()
+             if any(e.get('addr') == '127.0.0.1' for e in netifaces.ifaddresses(n).get(netifaces.AF_INET, []))), None)
+if (loop is not None):
+    named = mx_remote.Remote(open_connection=False, proxy=CFG, interface=loop)
+    named._use_interface()
+    assert isinstance(named.conn, ProxyConnection) and named.conn.local_ip == '127.0.0.1', 'an interface by name'
 try:
     ProxyLink(CFG, UC, *([lambda *a: 0] * 4))
 except ValueError:

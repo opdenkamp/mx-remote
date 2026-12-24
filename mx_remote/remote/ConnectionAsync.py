@@ -7,6 +7,7 @@
 '''Async UDP endpoints for MX Remote: the multicast group and the subnet broadcast.'''
 
 import asyncio
+import errno
 import logging
 import os
 import socket
@@ -105,6 +106,16 @@ def address_of(interface:str) -> str|None:
     except ValueError:
         return None
     return next((e['addr'] for e in entries if e.get('addr')), None)
+
+def interface_address(interface:str) -> str:
+    '''The IPv4 address of interface: its first that is not loopback, else its
+    first. Raises OSError when it does not exist or has none.'''
+    if interface not in netifaces.interfaces():
+        raise OSError(errno.ENODEV, f"no interface is named {interface}")
+    held = [e['addr'] for e in netifaces.ifaddresses(interface).get(netifaces.AF_INET, []) if e.get('addr')]
+    if not held:
+        raise OSError(errno.EADDRNOTAVAIL, f"interface {interface} has no IPv4 address")
+    return next((a for a in held if not ipaddress.IPv4Address(a).is_loopback), held[0])
 
 class Announcer:
     """A send-only socket on an interface other than the selected one, which

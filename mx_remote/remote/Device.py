@@ -272,6 +272,7 @@ class Device(DeviceBase):
 		# page runs on by bay number from the bay at its first port, so it cannot
 		# be filed until that bay's configuration says which one it is.
 		self._v2ip_versions:dict[FirmwareType,FirmwareVersion] = {}
+		self._hello_mac:str|None = None
 		self._audio_endpoints:AudioEndpoints|None = None
 		# Whether the audio module uses the layout of released firmware up to
 		# 4.4.2, as the device's own features report showed; None before one.
@@ -1653,6 +1654,15 @@ class Device(DeviceBase):
 			if (v is not None) and (v != "00:00:00:00:00:00"):
 				return v
 		return None
+
+	@property
+	@override
+	def hello_mac(self) -> str|None:
+		return self._hello_mac
+
+	@hello_mac.setter
+	def hello_mac(self, mac:str|None) -> None:
+		self._hello_mac = mac
 
 	@property
 	def network_status(self) -> dict[int, NetworkPortStatus]:

@@ -15,6 +15,9 @@ mx = mx_remote.Remote()
 # bind to a specific network interface
 mx = mx_remote.Remote(local_ip="192.168.1.100")
 
+# the same by name, with the address it has when starting
+mx = mx_remote.Remote(interface="eth0")
+
 # tests and development only: one endpoint on a scratch address in place of both
 mx = mx_remote.Remote(target_ip="239.255.77.90", port=18890)
 
@@ -48,10 +51,26 @@ leaves out `MANAGER` (a unit takes a promotion to controller from a manager),
 every device with it, in any mesh). `MESH_MEMBER` stays, so no unit takes the
 client for one free to join.
 
+A unit that heard the client on the mesh and then moves to an interface it only
+announces on keeps its record of the client while it hears the same uid there.
+`announce_uid` gives the hello there another uid, so that the record expires and
+the unit can take another controller. The application stores that uid.
+
+```python
+mx = mx_remote.Remote(interface="mesh0", dedicated_controller=True, announce_interfaces=["eth1"], announce_uid=stored_uid)
+```
+
 On Linux, the interface `local_ip` selects is the only one datagrams are taken
 from, so a device reachable only by another interface stays unknown, and
 starting fails when no interface holds the address. Elsewhere, broadcasts on
-every interface still arrive.
+every interface still arrive. `interface` selects one by name and takes
+precedence over `local_ip`. Starting fails when it does not exist or has no IPv4
+address; a later change of its address is followed only when `update_config()`
+reopens the connection.
+
+On Linux and with `CAP_NET_RAW`, `capture_hello_mac=True` reads the source MAC
+address of each hello, which `Device.hello_mac` then holds. Starting fails
+without either, before any other socket is opened.
 
 Each frame leaves by the endpoints a unit picks for it:
 
@@ -187,8 +206,8 @@ Behind a controller:
 - only the mesh behind the controller is heard, not units on the client's own
   network.
 
-`target_ip`, `mesh_device`, `dedicated_controller`, `osd_sync` and
-`announce_interfaces` cannot be combined with `proxy`.
+`target_ip`, `mesh_device`, `dedicated_controller`, `osd_sync`,
+`announce_interfaces` and `capture_hello_mac` cannot be combined with `proxy`.
 
 #### The mesh's network preset
 

@@ -18,11 +18,13 @@ from dataclasses import replace as dataclass_replace
 import os
 from pathlib import Path
 import random
+import socket
 import time
 import warnings
 from datetime import datetime, timezone
 
-from .ConnectionAsync import Announcer, ConnectionAsync
+from .ConnectionAsync import Announcer, ConnectionAsync, arrival_for, interface_address
+from .HelloCapture import HelloCapture
 from .Proxy import ProxyConfig, ProxyConnection, ProxyLink, proxy_available
 from .Auth import RemoteAuth
 from .Unit import MeshMembership, OneIPUnit, RemoteUnit
@@ -38,7 +40,7 @@ from ..Interface import ConnectionCallbacks, DeviceRegistry, MxrDeviceUid, BayLi
 from ..proto.Constants import MXR_PROTOCOL_VERSION, THIRD_PARTY_PAYLOAD_MAX, DeviceFeature, Endpoints, OsdSyncWhat, MESH_REPLACE_NAME_MAX, MESH_REPLACE_UNITS_MAX, MeshReplaceResult, UNIT_MAX_TEMPERATURES, MESH_BAYS_MAX, ControllerRole, CONTROLLER_PARTS_MAX, OSD_SETTINGS_ASKED, OSD_SYNC_RECORDS_MAX, OSD_PREVIEW_TIMEOUT_MAX, OsdPreviewAction, OsdSyncState, ProxyPairStatus, ProxyStatus, ONEIP_MESH_PRESETS_WRITABLE, OneIPMeshPreset, ProxyPresetStatus
 from ..proto.FrameDiscover import FrameDiscover, constructFrameDiscover
 from ..proto.Factory import process_mxr_frame
-from ..proto.FrameHello import FrameHello, constructFrameHello
+from ..proto.FrameHello import HELLO_LEN, FrameHello, constructFrameHello
 from ..proto.FramePing import FramePing
 from ..proto.FrameReboot import FrameReboot
 from ..proto.FrameFactoryReset import FrameFactoryReset
@@ -159,6 +161,10 @@ _OPCODE_LIMIT = 0x59
 no valid header to a unit, which drops it before it keeps its sender alive or
 proves its path.'''
 
+_HELLO_MAC_WAIT = 10.0
+'''How long the MAC address of a hello waits for its sender to register, in
+seconds.'''
+
 _THIS_CLIENT = object()
 '''This client's place in the device tree, which holds it from the start, before
 its uid is known.'''
@@ -238,7 +244,7 @@ def _missed_state(before:_Heard|None, device:DeviceBase) -> bool:
 class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, RemotePrivacy):
     ''' Main component that handles the network connections and registration of remote devices '''
 
-    def __init__(self, target_ip:str|None=None, port:int|None=None, http_session:aiohttp.ClientSession|None=None, open_connection:bool=True, callbacks:MxrCallbacks|None=None, name:str="MXR Python", local_ip:str|None=None, broadcast:bool|None=None, addr_filter:str|None=None, uid_path:str|None=None, logo_port:int|None=None, serial:str=CLIENT_SERIAL, version:str|None=None, mesh_device:bool=False, dedicated_controller:bool=False, osd_sync:bool=False, announce_interfaces:list[str]|None=None, proxy:ProxyConfig|None=None, auth:AuthStore|None=None, oneip_unit:OneIPUnit|None=None, mesh_membership:MeshMembership|None=None) -> None:
+    def __init__(self, target_ip:str|None=None, port:int|None=None, http_session:aiohttp.ClientSession|None=None, open_connection:bool=True, callbacks:MxrCallbacks|None=None, name:str="MXR Python", local_ip:str|None=None, broadcast:bool|None=None, addr_filter:str|None=None, uid_path:str|None=None, logo_port:int|None=None, serial:str=CLIENT_SERIAL, version:str|None=None, mesh_device:bool=False, dedicated_controller:bool=False, osd_sync:bool=False, announce_interfaces:list[str]|None=None, proxy:ProxyConfig|None=None, auth:AuthStore|None=None, oneip_unit:OneIPUnit|None=None, mesh_membership:MeshMembership|None=None, interface:str|None=None, announce_uid:MxrDeviceUid|bytes|None=None, capture_hello_mac:bool=False) -> None:
         '''Initialise the remote controller.
 
         :param target_ip: for tests and development only: replaces both
@@ -339,13 +345,29 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
             MxrCallbacks.on_mesh_membership(). Refused without oneip_unit,
             for a token without a controller, and, at start, for a controller
             that is this client.
+        :param interface: the network interface to use, by name, in place of
+            local_ip, which it takes precedence over. Its address is looked up
+            when starting, and again when update_config() reopens the
+            connection; starting fails when it does not exist or has no IPv4
+            address
+        :param announce_uid: the uid of the hello on announce_interfaces, this
+            client's own when None. A unit that heard this client on the mesh
+            and then moves to such an interface keeps its record of it for as
+            long as it hears the same uid there; under another, the record
+            expires and the unit is free to take another controller. Nothing
+            else is sent under it, and a frame that carries it is dropped as
+            this client's own. The caller keeps it across restarts
+        :param capture_hello_mac: read the source MAC address of each hello,
+            see Device.hello_mac. Linux only, and needs CAP_NET_RAW: starting
+            fails without. Refused with proxy
         '''
         DeviceRegistry.__init__(self)
         ConnectionCallbacks.__init__(self)
         if (proxy is not None):
             clash = [name for name, on in (('target_ip', target_ip is not None), ('mesh_device', mesh_device),
                                            ('dedicated_controller', dedicated_controller), ('osd_sync', osd_sync),
-                                           ('announce_interfaces', bool(announce_interfaces))) if on]
+                                           ('announce_interfaces', bool(announce_interfaces)),
+                                           ('capture_hello_mac', capture_hello_mac)) if on]
             if clash:
                 raise ValueError(f"a driver proxy client cannot be run with {', '.join(clash)}")
             if not proxy_available():
@@ -356,6 +378,19 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
             from ..auth.crypto import available as auth_available
             if not auth_available():
                 raise ImportError("frame authentication needs the mx_remote[auth] extra (cryptography)")
+        if (announce_uid is not None):
+            if isinstance(announce_uid, bytes) and (len(announce_uid) != 16):
+                raise ValueError("announce_uid is not 16 bytes")
+            announce_uid = MxrDeviceUid(announce_uid)
+            if announce_uid.empty:
+                raise ValueError("announce_uid is all zero")
+        self._announce_uid = announce_uid
+        self._interface = interface
+        self._capture_hello_mac = capture_hello_mac
+        self._capture:HelloCapture|None = None
+        # The MAC address of a hello captured before its sender registered, and
+        # when: the capture and the UDP copy arrive in either order.
+        self._hello_macs:dict[MxrDeviceUid, tuple[str, float]] = {}
         self._proxy = proxy
         self._auth_store = auth
         self._auth_engine = None
@@ -584,7 +619,56 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
 
     @property
     def local_ip(self) -> str|None:
+        '''The address of the interface in use: as given, or the one looked up
+        for Remote(interface=...) when it last started.'''
         return self._local_ip
+
+    def _use_interface(self) -> None:
+        '''Take the address the interface selected by name has now, on a
+        connection yet to be opened.'''
+        if (self._interface is not None):
+            self._local_ip = interface_address(self._interface)
+            self.conn = self._connection()
+
+    def _open_capture(self) -> None:
+        '''Capture hellos on the interface and ports of the connection.'''
+        self._close_capture()
+        if not self._capture_hello_mac or not isinstance(self.conn, ConnectionAsync):
+            return
+        name = self._interface
+        if (name is None) and ((index := arrival_for(self._local_ip)) is not None):
+            name = socket.if_indextoname(index)
+        capture = HelloCapture([e.port for e in self.conn.endpoints], name, self._on_hello_captured)
+        capture.open()
+        self._capture = capture
+
+    def _close_capture(self) -> None:
+        if (self._capture is not None):
+            self._capture.close()
+            self._capture = None
+
+    def _on_hello_captured(self, mac:str, data:bytes) -> None:
+        '''Note the MAC address a hello came from. Only that: the hello itself
+        is handled when its UDP copy arrives.'''
+        if is_signed(data):
+            if ((signed := Signed.parse(data)) is None) or ((stripped := signed.strip_unsealed()) is None):
+                return
+            data = stripped
+        header = FrameHeader(self, data, ('', 0))
+        if (header.opcode != 0x00) or (header.payload_len < HELLO_LEN) or (len(data) != 24 + header.payload_len) \
+                or (header.protocol > self.announced_protocol) or (header.protocol == _BROKEN_PROTOCOL) \
+                or self._is_own(header.remote_id):
+            return
+        if ((device := self.remotes.get(header.remote_id)) is not None):
+            device.hello_mac = mac
+            return
+        now = time.monotonic()
+        self._hello_macs = {u: v for u, v in self._hello_macs.items() if (now - v[1]) < _HELLO_MAC_WAIT}
+        self._hello_macs[header.remote_id] = (mac, now)
+
+    def _is_own(self, uid:MxrDeviceUid) -> bool:
+        '''Whether a frame from uid is this client's own, come back to it.'''
+        return (uid == self.uid) or ((self._announce_uid is not None) and (uid == self._announce_uid))
 
     @property
     def broadcast(self) -> bool:
@@ -795,10 +879,13 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
                 self._port = port
                 changed = True
             if (local_ip is not None) and (self._local_ip != local_ip):
-                _LOGGER.debug(f"updating target ip to {local_ip}")
-                self._local_ip = local_ip
                 changed = True
+                if (self._interface is None):
+                    _LOGGER.debug(f"updating target ip to {local_ip}")
+                    self._local_ip = local_ip
             if changed:
+                if (self._interface is not None):
+                    self._local_ip = interface_address(self._interface)
                 if (self.conn is not None):
                     _LOGGER.debug(f"closing connection")
                     self.conn.close()
@@ -809,6 +896,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
                 self._own_controller.sent = None
                 self._endpoints_opened = time.time()
                 self._open_announcers()
+                self._open_capture()
                 await self.conn.start_srv()
                 self._unit_moved()
                 # The sync units hold names the port, which the move keeps.
@@ -914,16 +1002,22 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
         '''Start the server that listens for mx_remote frames from other devices.'''
         if (self.conn is None):
             raise Exception("connection not open")
+        self._use_interface()
         await self._load_uid()
         if (self.oneip_unit is not None) and (self._mesh_controller == self.uid):
             raise ValueError("a OneIP unit's restored mesh membership names this client")
+        self._open_capture()
         self._unit_opening()
         # The first hello on new sockets goes to both endpoints.
         self._hello_on_broadcast = None
         self._own_controller.sent = None
         self._endpoints_opened = time.time()
         self._open_announcers()
-        await self.conn.start_srv()
+        try:
+            await self.conn.start_srv()
+        except BaseException:
+            self._close_capture()
+            raise
         # Announce before anything else can be sent. A device drops every frame
         # from a uid it has no record of, except hello and discover, so a
         # command issued between here and the probe loop's first pass would be
@@ -965,6 +1059,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
         if self.conn is not None:
             self.conn.close()
         self._close_announcers()
+        self._close_capture()
         if self._own_session:
             await self.http_session.close()
 
@@ -1906,7 +2001,10 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
             self._arm_hello()
             self._announce_controller(time.time(), False)
         if self._announcers and ((only := FrameHello.construct(self, announced_only(self.features))) is not None):
-            self._announce(only.frame)
+            data = only.frame
+            if (self._announce_uid is not None):
+                data = data[:4] + self._announce_uid.byte_value + data[20:]
+            self._announce(data)
         return sent
 
     def _open_announcers(self) -> None:
@@ -2179,7 +2277,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
                 _LOGGER.debug(f"rx {addr[0]}: opcode {header.opcode:02X} dropped: {len(data)} bytes "
                               f"declaring {header.payload_len}, stamped {header.protocol:02X}")
                 frame = header = None
-            if (header is not None) and (header.remote_id != self.uid):
+            if (header is not None) and not self._is_own(header.remote_id):
                 # An opcode past a unit's table is no valid header to it, so it
                 # touches neither.
                 known = self.remotes.get(header.remote_id)
@@ -2192,7 +2290,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
                     duplicate = True
                 else:
                     self._frames_received += 1
-            if (frame is not None) and (frame.header.remote_id != self.uid):
+            if (frame is not None) and not self._is_own(frame.header.remote_id):
                 # A device announces itself before it sends anything else, so a
                 # frame from a uid with no record is one no device would act on.
                 # Decode and report it - this library is also used to watch the
@@ -2225,7 +2323,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
                 # client has not learnt: a frame it owes an ack for can go again.
                 if (self.auth is not None) and (frame.header.opcode == 0x00) and ((before is None) or before[0]):
                     self.auth.heard(frame.remote_id.byte_value)
-            elif (header is not None) and (header.opcode == _AUTH_OPCODE) and (header.remote_id != self.uid) \
+            elif (header is not None) and (header.opcode == _AUTH_OPCODE) and not self._is_own(header.remote_id) \
                     and not duplicate:
                 self._on_auth_frame(header, data, timestamp)
         except Exception:
@@ -2782,6 +2880,9 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
             d = Device(self, hello_frame)
             self.remotes[hello_frame.remote_id] = d
             self._tree.add(hello_frame.remote_id)
+            mac, at = self._hello_macs.pop(hello_frame.remote_id, (None, 0.0))
+            if (time.monotonic() - at) < _HELLO_MAC_WAIT:
+                d.hello_mac = mac
         d.on_mxr_update(hello_frame)
 
     def _on_proxy_announce(self, frame:FrameProxy) -> None:

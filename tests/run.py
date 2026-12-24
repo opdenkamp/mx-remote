@@ -47,6 +47,7 @@ SUITES = [
     'commands',     # video wall, signal status, pulse and stream addresses
     'available',    # the sources an output can select
     'powerstate',   # a display that is switching does not jump back
+    'clientopts',   # interface by name, announce uid, hello MACs, signal mode
     'handlers',     # which frame handlers the suites above execute
     'txresult',     # a command reports success only when its frame was sent
     'vdetails',     # Bay.video_details prefers a report over the config snapshot

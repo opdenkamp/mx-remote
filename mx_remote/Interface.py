@@ -1392,6 +1392,17 @@ class BayBase(ABC):
 
     @property
     @abstractmethod
+    def signal_mode(self) -> MxrSignalType|None:
+        '''The signal type word of the last bay configuration: svd, colour
+        space, bit depth and non-integer frame rate. None before one arrived,
+        and while it names no signal.
+
+        Nothing else updates it, so it can be older than signal_type, and a
+        change raises no event of its own. video_details is the better source
+        for the current signal.'''
+
+    @property
+    @abstractmethod
     def video_details(self) -> VideoSignalDetails|None:
         '''Current video format, or None if neither source has carried one.
 
@@ -4365,6 +4376,13 @@ class DeviceBase(ABC):
     @abstractmethod
     def mac_address(self) -> str|None:
         pass
+
+    @property
+    @abstractmethod
+    def hello_mac(self) -> str|None:
+        '''The MAC address the device's last hello came from, as
+        02:00:5E:10:00:01: a router's for a device behind one. None until one is
+        captured, which takes Remote(capture_hello_mac=True).'''
 
     @abstractmethod
     def audio_endpoint_by_name(self, name:str) -> AudioEndpoint|None:
