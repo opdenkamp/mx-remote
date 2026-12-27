@@ -97,7 +97,7 @@ from ..const import MXR_CONFIG_TIMEOUT
 from ..Uid import MxrDeviceUid, MxrBayUid
 from typing import Any, Callable
 from ..compat import override
-from dataclasses import astuple, replace
+from dataclasses import astuple, dataclass, replace
 from datetime import datetime
 from enum import Enum
 import copy
@@ -190,6 +190,32 @@ _UPLINK_REPORT_LEN = 144
 '''The length a unit requires of a network status report before it takes the
 IGMP querier from it.'''
 
+@dataclass(frozen=True)
+class _Aes67Command:
+	'''What AES67 commands to a unit set: the marks they switched, those of
+	them switched on, and the offset, None when none was sent.'''
+	marks: Aes67Flag = Aes67Flag(0)
+	on: Aes67Flag = Aes67Flag(0)
+	offset_us: int|None = None
+
+	def then(self, later:'_Aes67Command') -> '_Aes67Command':
+		'''Both commands as one, the later winning where they overlap.'''
+		return _Aes67Command(marks=self.marks | later.marks, on=(self.on & ~later.marks) | later.on,
+		                     offset_us=self.offset_us if (later.offset_us is None) else later.offset_us)
+
+	def applied_to(self, export:Aes67Export) -> Aes67Export:
+		'''The export with what was commanded set in it.'''
+		# As integers: ~ on an IntFlag leaves out the bits that have no name.
+		return Aes67Export(flags=Aes67Flag((int(export.flags) & ~int(self.marks)) | int(self.on)),
+		                   offset_us=export.offset_us if (self.offset_us is None) else self.offset_us)
+
+	def shown_by(self, export:Aes67Export|None) -> bool:
+		'''Whether a reported export shows that the unit took the commands. A
+		unit still waiting for the controller's mark has not taken one.'''
+		if (export is None) or (self.applied_to(export) != export):
+			return False
+		return not ((self.marks & Aes67Flag.OUTPUT_EXPORT) and (export.flags & Aes67Flag.OUTPUT_EXPORT_WAITING))
+
 class Device(DeviceBase):
 	'''Remote device on the MX network (matrix, OneIP unit, or amplifier).'''
 
@@ -277,9 +303,15 @@ class Device(DeviceBase):
 		# Whether the audio module uses the layout of released firmware up to
 		# 4.4.2, as the device's own features report showed; None before one.
 		self._audio_legacy:bool|None = None
-		# When this client last sent the device an audio command, and when the
-		# device's features report was last taken, as time.time() read them.
+		# When this client last sent the device an audio command other than an
+		# AES67 one, and when the device's features report was last taken, as
+		# time.time() read them.
 		self._audio_commanded:float|None = None
+		# The AES67 commands a report has to show, and when the last was sent.
+		self._aes67_command:_Aes67Command|None = None
+		self._aes67_commanded = 0.0
+		# Whether the unit may have restarted since its last features report.
+		self._aes67_unreported = False
 		# The route the device was last asked to make or carry: source and
 		# target, each a device and an endpoint.
 		self._audio_input_asked:tuple[MxrDeviceUid|None, int|None, MxrDeviceUid|None, int|None]|None = None
@@ -1255,9 +1287,11 @@ class Device(DeviceBase):
 		# A source unit's video processor picks a new key generator every boot,
 		# and the reports it sent while it could not be heard are lost, so what
 		# it reported before would decrypt its new streams as noise.
-		dropped = (self._v2ip_privacy is not None) and self._may_have_restarted(hello_frame)
-		if dropped:
+		dropped = False
+		if self._may_have_restarted(hello_frame):
+			dropped = (self._v2ip_privacy is not None)
 			self._v2ip_privacy = None
+			dropped = self._drop_aes67_export() or dropped
 		self._last_ping = datetime.now()
 		changed = (self._hello != hello_frame)
 		# A unit about to reboot says so in its hello, and what it said about
@@ -1376,15 +1410,35 @@ class Device(DeviceBase):
 		return self._audio_reported
 
 	def audio_commanded(self) -> None:
-		'''Record that an audio command to the device has just gone out, which
-		starts AUDIO_REPORT_GUARD.'''
+		'''Record that an audio command to the device other than an AES67 one
+		has just gone out, which starts AUDIO_REPORT_GUARD.'''
 		self._audio_commanded = time.time()
 
 	def _audio_guarded(self, received:float|None) -> bool:
 		'''Whether a report received then falls within AUDIO_REPORT_GUARD of
-		the last audio command; one stamped before the command does too.'''
+		the last audio command other than an AES67 one; one stamped before the
+		command does too.'''
 		return (received is not None) and (self._audio_commanded is not None) \
 			and (max(received - self._audio_commanded, 0.0) < AUDIO_REPORT_GUARD)
+
+	def _aes67_guarded(self, data:AudioEndpoints) -> bool:
+		'''Whether a features report falls within AUDIO_REPORT_GUARD of the last
+		AES67 command without showing what was commanded.'''
+		return (data.received is not None) and (self._aes67_command is not None) \
+			and (max(data.received - self._aes67_commanded, 0.0) < AUDIO_REPORT_GUARD) \
+			and not self._aes67_command.shown_by(data.aes67)
+
+	def _drop_aes67_export(self) -> bool:
+		'''Forget the unit's AES67 export and the commands awaiting a report:
+		after a restart its flow may be encrypted again, and playing that as
+		unencrypted is loud noise. True when there was an export to drop.'''
+		self._aes67_command = None
+		self._aes67_unreported = True
+		endpoints = self._audio_endpoints
+		if (endpoints is None) or (endpoints.aes67 is None):
+			return False
+		endpoints.aes67 = None
+		return True
 
 	def hold_audio_route(self, sink:int, source:int) -> None:
 		'''Hold a sent route of endpoint source alone to endpoint sink as the
@@ -1582,8 +1636,9 @@ class Device(DeviceBase):
 				self.callbacks.on_topology_changed(self, data.topology)
 				self.call_callbacks()
 		elif isinstance(data, AudioEndpoints):
-			if self._audio_guarded(data.received):
+			if self._audio_guarded(data.received) or self._aes67_guarded(data):
 				return
+			self._aes67_unreported = False
 			if (data.received is not None):
 				self._audio_reported = data.received
 			# A device answers a lock by re-sending its tree, so a report whose
@@ -2754,22 +2809,24 @@ class Device(DeviceBase):
 		flow goes out unencrypted only once it reports Aes67Flag.CLEAR as well.
 
 		Refused unless the unit reported an audio_endpoints.aes67 export, which
-		a unit without the feature never does. Once the frame is away, that
-		export reads the new mark until the unit reports its endpoints again,
-		and its reports are ignored for AUDIO_REPORT_GUARD.
+		a unit without the feature never does, and has reported it again since
+		it may have restarted. Once the frame is away, that export reads the new
+		mark until the unit reports its endpoints again. For AUDIO_REPORT_GUARD
+		only a report showing every AES67 command sent is taken.
 		'''
-		if ((held := self._aes67_export('marking')) is None):
+		if (self._aes67_export('marking') is None):
 			return False
-		flags = (held.flags | Aes67Flag.EXPORT) if export else (held.flags & ~Aes67Flag.EXPORT)
 		frame = FrameV2IPAudio.construct_aes67_export(mxr=self.registry, target=self.remote_id, export=export)
-		return self._send_aes67(frame, replace(held, flags=Aes67Flag(flags)))
+		return self._send_aes67_mark(frame, Aes67Flag.EXPORT, export)
 
 	async def set_aes67_output_export(self, export:bool) -> bool:
 		'''Set or clear the mesh controller's export mark on this unit's AES67
 		flow, Aes67Flag.OUTPUT_EXPORT. It sits beside the installer's mark that
 		set_aes67_export() switches, and either one exports the flow. The unit
 		takes it only from a management application, holds it in memory only,
-		and drops it on a reboot or when its mesh controller changes.
+		and drops it on a reboot or when its mesh controller changes. A unit
+		reporting Aes67Flag.OUTPUT_EXPORT_WAITING holds its audio until it is
+		sent this command, set or clear.
 
 		Refused as set_aes67_export() is, and unless the unit's export reports
 		Aes67Flag.OUTPUT_EXPORT_SUPPORTED: a unit without it ignores the
@@ -2781,10 +2838,8 @@ class Device(DeviceBase):
 		if not (held.flags & Aes67Flag.OUTPUT_EXPORT_SUPPORTED):
 			_LOGGER.warning(f"not marking the AES67 flow of {self} for output export: it does not take that mark")
 			return False
-		mark = Aes67Flag.OUTPUT_EXPORT
-		flags = (held.flags | mark) if export else (held.flags & ~mark)
 		frame = FrameV2IPAudio.construct_aes67_output_export(mxr=self.registry, target=self.remote_id, export=export)
-		return self._send_aes67(frame, replace(held, flags=Aes67Flag(flags)))
+		return self._send_aes67_mark(frame, Aes67Flag.OUTPUT_EXPORT, export)
 
 	async def set_aes67_offset(self, offset_us:int) -> bool:
 		'''Set the play-out offset this unit announces for its AES67 flow, in
@@ -2797,10 +2852,10 @@ class Device(DeviceBase):
 			_LOGGER.warning(f"not setting the AES67 offset of {self} to {offset_us} us: "
 			                f"it is 0 or {AES67_OFFSET_MIN_US} to {AES67_OFFSET_MAX_US} us")
 			return False
-		if ((held := self._aes67_export('setting the offset of')) is None):
+		if (self._aes67_export('setting the offset of') is None):
 			return False
 		frame = FrameV2IPAudio.construct_aes67_offset(mxr=self.registry, target=self.remote_id, offset_us=offset_us)
-		return self._send_aes67(frame, replace(held, offset_us=offset_us))
+		return self._send_aes67(frame, _Aes67Command(offset_us=offset_us))
 
 	def _aes67_export(self, doing:str) -> Aes67Export|None:
 		'''The AES67 export the unit reported, None after logging why there is
@@ -2808,18 +2863,34 @@ class Device(DeviceBase):
 		endpoints = self._audio_endpoints
 		export = endpoints.aes67 if (endpoints is not None) else None
 		if (export is None):
-			why = 'it has not reported its audio endpoints' if (endpoints is None) else 'it reports no AES67 export'
+			if (endpoints is None):
+				why = 'it has not reported its audio endpoints'
+			elif self._aes67_unreported:
+				why = 'it may have restarted and has not reported its AES67 export since'
+			else:
+				why = 'it reports no AES67 export'
 			_LOGGER.warning(f"not {doing} the AES67 flow of {self}: {why}")
 		return export
 
-	def _send_aes67(self, frame:FrameBase|None, held:Aes67Export) -> bool:
+	def _send_aes67_mark(self, frame:FrameBase|None, mark:Aes67Flag, export:bool) -> bool:
+		return self._send_aes67(frame, _Aes67Command(marks=mark, on=mark if export else Aes67Flag(0)))
+
+	def _send_aes67(self, frame:FrameBase|None, command:_Aes67Command) -> bool:
 		'''Send an AES67 command, then hold what it sets as the unit's export
-		until the unit reports its endpoints again.'''
+		until the unit reports its endpoints again. An export dropped while the
+		frame went out stays dropped.'''
 		if (frame is None) or (self.registry.transmit(frame.frame, to=self) != len(frame.frame)):
 			return False
-		self.audio_commanded()
 		endpoints = self._audio_endpoints
-		if (endpoints is not None) and (endpoints.aes67 != held):
+		if (endpoints is None) or (endpoints.aes67 is None):
+			return True
+		now = time.time()
+		if (self._aes67_command is not None) and (max(now - self._aes67_commanded, 0.0) < AUDIO_REPORT_GUARD):
+			command = self._aes67_command.then(command)
+		self._aes67_command = command
+		self._aes67_commanded = now
+		held = command.applied_to(endpoints.aes67)
+		if (endpoints.aes67 != held):
 			endpoints.aes67 = held
 			self.call_callbacks()
 		return True

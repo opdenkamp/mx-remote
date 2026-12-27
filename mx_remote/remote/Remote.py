@@ -1191,7 +1191,7 @@ class Remote(DeviceRegistry, ConnectionCallbacks, RemoteAuth, RemoteUnit, Remote
         sink's end of the route, and switches its own hops. Refused, sending
         nothing, when there is no route. Once a device's frame is away, its
         audio_endpoints read its hops routed, and its reports are ignored for
-        500 ms, as after every audio command.
+        500 ms, as after a mute, trigger or lock.
 
         A unit on released firmware up to 4.4.2 routes only between its own
         endpoints, so a route reaching it from another unit is refused.'''

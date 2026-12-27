@@ -206,4 +206,184 @@ assert sent[-1][24 + 24:] == bytes(4), 'clear'
 assert int(newer.audio_endpoints.aes67.flags) == SUPPORTED | EXPORT, 'the clear was not held, or took EXPORT'
 print('output      : sub-opcode 9, only where supported, held beside EXPORT')
 
+
+# ------------------------------------------------------------ the confirmation
+# For 500 ms after an AES67 command only a features report showing what was
+# commanded is taken. Links reports are taken throughout.
+GUARD, WAITING = 0.5, 1 << 7
+STALE = 0x100  # a bit with no name, marking a report that has to be ignored
+
+def export_of(d):
+    e = d.audio_endpoints.aes67
+    return None if e is None else (int(e.flags), e.offset_us)
+
+def unit(n, flags, offset=0):
+    d = hello(n)
+    rx(uid(n), 0x43, tree(uid(n), (flags, offset)))
+    assert export_of(d) == (flags, offset)
+    return d
+
+def links(n, far):
+    return struct.pack('<H', 5) + bytes(2) + uid(n) + struct.pack('<H', 1) + bytes(2) \
+        + struct.pack('<BB', 0, 0) + bytes(2) + uid(far)
+
+d = unit(0x40, SUPPORTED)
+assert call(d.set_aes67_export(True)) is True
+at = d._aes67_commanded + 0.1
+rx(uid(0x40), 0x43, tree(uid(0x40), (SUPPORTED | STALE, 0)), at=at)
+assert export_of(d) == (SUPPORTED | EXPORT, 0), 'a report without the mark undid it'
+rx(uid(0x40), 0x43, tree(uid(0x40)), at=at)
+assert export_of(d) == (SUPPORTED | EXPORT, 0), 'a report without an export undid the mark'
+rx(uid(0x40), 0x43, links(0x40, 0x10), at=at)
+assert d.audio_endpoint_by_id(0).link(mx) is dev.audio_endpoint_by_id(0), 'an AES67 command blocked a links report'
+rx(uid(0x40), 0x43, tree(uid(0x40), (SUPPORTED | EXPORT | FLOW | CLEAR, 7000)), at=at)
+assert export_of(d) == (SUPPORTED | EXPORT | FLOW | CLEAR, 7000), 'the confirming report was ignored'
+assert d.audio_reported == at, 'the confirming report did not count'
+rx(uid(0x40), 0x43, tree(uid(0x40), (SUPPORTED | STALE, 0)), at=at + 0.1)
+assert export_of(d) == (SUPPORTED | EXPORT | FLOW | CLEAR, 7000), 'a stale report after the confirming one was taken'
+rx(uid(0x40), 0x43, tree(uid(0x40), (SUPPORTED, 0)), at=d._aes67_commanded + GUARD)
+assert export_of(d) == (SUPPORTED, 0), 'the guard outlived 500 ms'
+print('confirmed   : a report showing the command is taken at once, a stale one not')
+
+d = unit(0x41, SUPPORTED | EXPORT)
+assert call(d.set_aes67_export(False)) is True
+rx(uid(0x41), 0x43, tree(uid(0x41), (SUPPORTED | EXPORT | STALE, 0)), at=d._aes67_commanded + 0.1)
+assert export_of(d) == (SUPPORTED, 0), 'a report still marked undid the unmark'
+rx(uid(0x41), 0x43, tree(uid(0x41), (SUPPORTED | FLOW, 0)), at=d._aes67_commanded + 0.1)
+assert export_of(d) == (SUPPORTED | FLOW, 0), 'the report confirming an unmark was ignored'
+
+# A bit with no name neither goes missing in what is held nor keeps a report
+# from confirming.
+d = unit(0x47, SUPPORTED | EXPORT | STALE)
+assert call(d.set_aes67_export(False)) is True
+assert export_of(d) == (SUPPORTED | STALE, 0), 'the hold lost a bit with no name'
+rx(uid(0x47), 0x43, tree(uid(0x47), (SUPPORTED | FLOW | STALE, 0)), at=d._aes67_commanded + 0.1)
+assert export_of(d) == (SUPPORTED | FLOW | STALE, 0), 'a bit with no name kept a report from confirming'
+
+# Commands add up, the later one winning where two set the same.
+d = unit(0x42, SUPPORTED)
+for command in (d.set_aes67_export(True), d.set_aes67_offset(5000), d.set_aes67_output_export(True),
+                d.set_aes67_offset(6000), d.set_aes67_export(False)):
+    assert call(command) is True
+assert export_of(d) == (SUPPORTED | OUTPUT, 6000)
+at = d._aes67_commanded + 0.1
+for what, flags, offset in (('the first offset', OUTPUT, 5000), ('no output mark', 0, 6000),
+                            ('the mark cleared since', OUTPUT | EXPORT, 6000)):
+    rx(uid(0x42), 0x43, tree(uid(0x42), (SUPPORTED | STALE | flags, offset)), at=at)
+    assert export_of(d) == (SUPPORTED | OUTPUT, 6000), f'taken with {what}'
+rx(uid(0x42), 0x43, tree(uid(0x42), (SUPPORTED | OUTPUT | FLOW, 6000)), at=at)
+assert export_of(d) == (SUPPORTED | OUTPUT | FLOW, 6000), 'a report showing them all was ignored'
+
+# A command older than the guard no longer has to be shown.
+d = unit(0x43, SUPPORTED)
+assert call(d.set_aes67_export(True)) is True
+d._aes67_commanded -= GUARD
+assert call(d.set_aes67_offset(5000)) is True
+rx(uid(0x43), 0x43, tree(uid(0x43), (SUPPORTED, 5000)), at=d._aes67_commanded + 0.1)
+assert export_of(d) == (SUPPORTED, 5000), 'a command from before the guard still had to be shown'
+print('added up    : every command within 500 ms has to show, the later winning')
+
+# Another audio command blocks both reports, whatever an AES67 one allows.
+d = unit(0x44, SUPPORTED)
+assert call(d.set_aes67_export(True)) is True
+d.audio_commanded()
+at = d._audio_commanded + 0.1
+rx(uid(0x44), 0x43, tree(uid(0x44), (SUPPORTED | EXPORT | FLOW, 0)), at=at)
+rx(uid(0x44), 0x43, links(0x44, 0x10), at=at)
+assert export_of(d) == (SUPPORTED | EXPORT, 0), 'a features report got past another audio command'
+assert d.audio_endpoint_by_id(0).link(mx) is None, 'a links report got past another audio command'
+print('other       : a mute, trigger, lock or route still blocks both reports')
+
+# ------------------------------------------------------------- held after boot
+assert int(mx_remote.Aes67Flag.OUTPUT_EXPORT_WAITING) == WAITING
+for on in (True, False):
+    d = unit(0x45, SUPPORTED | WAITING)
+    mark = OUTPUT if on else 0
+    n = len(sent)
+    assert call(d.set_aes67_output_export(on)) is True
+    assert len(sent) == n + 1 and sent[-1][24:26] == bytes([9, 0]) and sent[-1][48] == int(on)
+    assert export_of(d) == (SUPPORTED | WAITING | mark, 0), 'the hold cleared OUTPUT_EXPORT_WAITING'
+    at = d._aes67_commanded + 0.1
+    rx(uid(0x45), 0x43, tree(uid(0x45), (SUPPORTED | WAITING | STALE | mark, 0)), at=at)
+    assert export_of(d) == (SUPPORTED | WAITING | mark, 0), 'a unit still waiting counted as having taken it'
+    rx(uid(0x45), 0x43, tree(uid(0x45), (SUPPORTED | mark, 0)), at=at)
+    assert export_of(d) == (SUPPORTED | mark, 0), 'the unit no longer waiting was ignored'
+    d._aes67_command = None
+d = unit(0x46, SUPPORTED | WAITING)
+assert call(d.set_aes67_export(True)) is True
+rx(uid(0x46), 0x43, tree(uid(0x46), (SUPPORTED | WAITING | EXPORT | FLOW, 0)), at=d._aes67_commanded + 0.1)
+assert export_of(d) == (SUPPORTED | WAITING | EXPORT | FLOW, 0), 'waiting held back the installer\'s mark'
+print('waiting     : cleared by a report only, and no confirmation while it is set')
+
+# -------------------------------------------------------------------- restarts
+from datetime import timedelta
+plain = DeviceFeature.ONEIP_SINK
+
+def rehello(n, features=plain):
+    rx(uid(n), 0x00, struct.pack('<H', 0x2B) + name('ONEIP') + name('P8SN12345678')
+                   + name('5.0.0') + struct.pack('<I', int(features)))
+
+def why_refused(d):
+    caught = Warnings()
+    logging.getLogger('mx_remote').addHandler(caught)
+    logging.disable(logging.NOTSET)
+    try:
+        for command in (d.set_aes67_export(True), d.set_aes67_offset(5000), d.set_aes67_output_export(True)):
+            refused(command, 'a unit without an export')
+    finally:
+        logging.disable(logging.CRITICAL)
+        logging.getLogger('mx_remote').removeHandler(caught)
+    assert len(caught.records) == 3
+    return {r.getMessage().split(': ', 1)[1] for r in caught.records}
+
+NONE_REPORTED = {'it reports no AES67 export'}
+for k, (what, features, silence) in enumerate((('went offline', plain, 120),
+                                               ('flipped its reboot toggle', plain | DeviceFeature.BOOT_BIT, 0),
+                                               ('announced a reboot', plain | DeviceFeature.STATUS_REBOOTING, 0))):
+    n = 0x50 + k
+    d = unit(n, SUPPORTED | EXPORT | FLOW | CLEAR)
+    rehello(n)
+    assert d.audio_endpoints.aes67 is not None, f'a plain hello dropped it ({what})'
+    assert call(d.set_aes67_offset(5000)) is True
+    seen = []
+    d.register_callback(seen.append)
+    d._last_ping -= timedelta(seconds=silence)
+    rehello(n, features)
+    assert d.audio_endpoints.aes67 is None, f'kept after it {what}'
+    assert list(d.audio_endpoints.endpoints) == [0], f'the endpoints went too after it {what}'
+    assert len(seen) == 1, f'announced {len(seen)} times after it {what}'
+    unreported = why_refused(d)
+    assert len(unreported) == 1 and unreported != NONE_REPORTED, unreported
+
+    # The offset commanded before the restart needs no showing after it.
+    rx(uid(n), 0x43, tree(uid(n), (SUPPORTED, 0)), at=d._aes67_commanded + 0.1)
+    assert export_of(d) == (SUPPORTED, 0), f'a command from before it {what} blocked the report'
+    d.unregister_callback(seen.append)
+
+d = unit(0x54, SUPPORTED)
+rx(uid(0x54), 0x43, tree(uid(0x54)))
+assert why_refused(d) == NONE_REPORTED
+seen = []
+d.register_callback(seen.append)
+d._last_ping -= timedelta(seconds=120)
+rehello(0x54)
+assert seen == [], 'a restart with no export to drop was announced'
+rx(uid(0x54), 0x43, tree(uid(0x54)))
+assert why_refused(d) == NONE_REPORTED, 'a report after the restart did not count'
+print('restart     : a hello showing a possible restart drops the export alone')
+
+# The restart shows while the command's frame goes out.
+d = unit(0x55, SUPPORTED)
+transmit = mx.transmit
+def restarting(data, to=None):
+    rehello(0x55, plain | DeviceFeature.BOOT_BIT)
+    return transmit(data, to)
+mx.transmit = restarting
+assert call(d.set_aes67_export(True)) is True
+mx.transmit = transmit
+assert d.audio_endpoints.aes67 is None, 'holding the mark brought the dropped export back'
+rx(uid(0x55), 0x43, tree(uid(0x55), (SUPPORTED, 0)))
+assert export_of(d) == (SUPPORTED, 0), 'the command from before the restart blocked the report'
+print('restart     : one seen while a command goes out is not undone by it')
+
 print('ALL OK')

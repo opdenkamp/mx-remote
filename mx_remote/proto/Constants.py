@@ -364,6 +364,9 @@ class Aes67Flag(IntFlag):
 	changes.'''
 	OUTPUT_EXPORT_SUPPORTED = (1 << 4)
 	'''The unit takes the mesh controller's mark, OUTPUT_EXPORT.'''
+	OUTPUT_EXPORT_WAITING = (1 << 7)
+	'''The unit has restarted and holds its audio until the mesh controller
+	sets or clears OUTPUT_EXPORT.'''
 
 AES67_OFFSET_DEFAULT_US = 4000
 """The play-out offset a unit uses for its AES67 flow when none is set, in

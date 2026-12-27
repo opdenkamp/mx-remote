@@ -98,7 +98,9 @@ await device.set_aes67_offset(5000)         # play-out offset in microseconds
 
 - `flags`: `EXPORT` and `OUTPUT_EXPORT` for the marks, `FLOW` while the flow
   runs, `CLEAR` while it goes out unencrypted, and `OUTPUT_EXPORT_SUPPORTED`
-  when the unit takes the mesh controller's mark.
+  when the unit takes the mesh controller's mark. `OUTPUT_EXPORT_WAITING`: the
+  unit has restarted and holds its audio until `set_aes67_output_export` is
+  sent, with `True` or `False`.
 - `exported`: marked either way and unencrypted, the only state in which a
   receiver outside the mesh can play the flow.
 - `offset_us`: 0 for the unit's default of `AES67_OFFSET_DEFAULT_US` (4000);
@@ -110,11 +112,20 @@ unless the export reports `OUTPUT_EXPORT_SUPPORTED`: older firmware ignores
 it. Once the frame is away, `aes67` reads the new value until the unit
 reports its endpoints again.
 
+`aes67` becomes `None` when a unit may have restarted: it was offline, its
+reboot toggle flipped or it announced a reboot. Its flow may be encrypted again
+by then, and encrypted audio played as unencrypted is loud noise. Until the
+unit's next report, treat the flow as encrypted; the commands are refused.
+
 ### What a command holds
 
-For 500 ms after an audio command to a device, its features and links reports
-are ignored, so one it sent before it took the command cannot undo what the
-command set. The report after that replaces it.
+For 500 ms after a mute, trigger, lock or route command to a device, its
+features and links reports are ignored, so one it sent before it took the
+command cannot undo what the command set. The report after that replaces it.
+
+For 500 ms after an AES67 command, a features report is taken only if it shows
+what was commanded. Commands sent within 500 ms of each other add up, and the
+report has to show them all. Links reports are taken as usual.
 
 ## Audio routes
 

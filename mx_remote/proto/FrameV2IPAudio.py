@@ -36,7 +36,8 @@ the older one.'''
 AUDIO_REPORT_GUARD = 0.5
 '''How long after a command to a unit, in seconds, its features and links
 reports are ignored, so one it sent before taking the command cannot undo the
-state held for it.'''
+state held for it. An AES67 command holds back features reports only, and not
+one that shows what was commanded.'''
 _AUDIO_LINKS_HEADER_SIZE = 4
 _AUDIO_LINK_SIZE = 20
 

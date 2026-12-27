@@ -999,7 +999,8 @@ class AudioEndpoints:
         not received.'''
         self.aes67 = aes67
         '''The device's AES67 export, from the report's entry about the device
-        itself; None from a unit whose audio module reports none.'''
+        itself; None from a unit whose audio module reports none, and from
+        when a unit may have restarted until its next report.'''
 
     def add(self, endpoint:AudioEndpoint) -> None:
         self.endpoints[endpoint.id] = endpoint
