@@ -283,6 +283,19 @@ rx(uid(0x43), 0x43, tree(uid(0x43), (SUPPORTED, 5000)), at=d._aes67_commanded + 
 assert export_of(d) == (SUPPORTED, 5000), 'a command from before the guard still had to be shown'
 print('added up    : every command within 500 ms has to show, the later winning')
 
+# Links behind a features report held back by an AES67 command still apply; one
+# held back by another audio command is ignored whole.
+for n, other in ((0x48, False), (0x49, True)):
+    d = unit(n, SUPPORTED)
+    assert call(d.set_aes67_export(True)) is True
+    if other:
+        d.audio_commanded()
+    rx(uid(n), 0x43, tree(uid(n), (SUPPORTED | STALE, 0)) + links(n, 0x10)[20:], at=d._aes67_commanded + 0.1)
+    assert export_of(d) == (SUPPORTED | EXPORT, 0), 'the report was not held back'
+    linked = d.audio_endpoint_by_id(0).link(mx)
+    assert linked is (None if other else dev.audio_endpoint_by_id(0)), f'links, other command {other}: {linked}'
+print('links       : behind a held back report, applied unless another command holds it')
+
 # Another audio command blocks both reports, whatever an AES67 one allows.
 d = unit(0x44, SUPPORTED)
 assert call(d.set_aes67_export(True)) is True
