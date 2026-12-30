@@ -186,6 +186,7 @@ class Bay(BayBase):
         self._audio_endpoint:AudioEndpoint|None = None
         self._v2ip_uid:MxrDeviceUid|None = None
         self._amp_settings:AmpZoneSettings|None = None
+        self._clip_level:int|None = None
         self._filtered:FilteredDevices = FilteredDevices()
         self._mirror:BayMirrorStatus = BayMirrorStatus()
         self._content:BayContent = BayContent()
@@ -1167,6 +1168,19 @@ class Bay(BayBase):
         if changed:
             self.callbacks.on_amp_zone_settings_changed(self, settings)
             self.call_callbacks()
+
+    @property
+    @override
+    def clip_level(self) -> int|None:
+        return self._clip_level
+
+    @clip_level.setter
+    def clip_level(self, level:int|None) -> None:
+        if (self._clip_level == level):
+            return
+        self._clip_level = level
+        self.callbacks.on_audio_clip_changed(self, level)
+        self.call_callbacks()
 
     @override
     async def select_source_addresses(self, video:str|None, audio:str|None, anc:str|None,

@@ -4,8 +4,8 @@
 ## author: Lars Op den Kamp (lars@opdenkamp-it.nl)  ##
 ## copyright (c) 2021-2026 Op den Kamp IT Solutions ##
 ######################################################
-'''What a device reports once, with no state behind it: volume steps (0x0F,
-0x10), clipping (0x11), infrared captures (0x0A), the monitoring pulse (0x2B)
+'''What a device reports as an event: volume steps (0x0F,
+0x10), clip levels (0x11), infrared captures (0x0A), the monitoring pulse (0x2B)
 and a remote control link (0x20).
 
 Every frame is an event, a repeat too, and one for a bay or from a device this

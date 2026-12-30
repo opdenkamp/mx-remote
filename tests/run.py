@@ -42,7 +42,8 @@ SUITES = [
     'idempotent',   # the same frame applied twice changes nothing the second time
     'reports',      # state a device reports, kept with an event on a change
     'requested',    # what one device asks of another, reported and not acted on
-    'notices',      # what a device reports once, with no state behind it
+    'notices',      # what a device reports as an event
+    'clipping',     # an amplifier output's clip level, and when it is dropped
     'audioswitch',  # mute, trigger and lock: sent, held, and seen from others
     'commands',     # video wall, signal status, pulse and stream addresses
     'available',    # the sources an output can select

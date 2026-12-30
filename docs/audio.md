@@ -39,6 +39,24 @@ bay.mute_set(mute=True)
   unit itself or by another client shows. Outside a guard every report shows
   at once.
 
+## Clipping
+
+A ProAmp8 reports the clip level of each amplifier output when it changes. The
+ProAmp8v2 does not.
+
+```python
+if bay.clipping:
+    print(bay.clip_level)
+```
+
+- `bay.clipping` is True at any level but 0. What each level means is not
+  settled, so do not rely on their order.
+- The end of clipping is reported, so `clipping` needs no timeout.
+- `clip_level` is `None` until the output first reports one, and again once the
+  amplifier went offline or may have restarted: it does not repeat a level.
+- `on_audio_clip_changed` reports each change. Music can switch it quickly, so
+  a warning on a screen is best held for a moment after `clipping` turns False.
+
 ## Audio endpoints
 
 A OneIP device reports its audio endpoints, each with its features and a status

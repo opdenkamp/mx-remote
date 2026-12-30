@@ -91,7 +91,8 @@ Available callback methods:
 | `on_video_wall_requested` | a device asked a OneIP output to preview, store or revert a video wall window |
 | `on_multiviewer_command` | a multiviewer was sent a command, or reported its status |
 | `on_volume_step` | the volume up or down button was pressed for a bay |
-| `on_audio_clip` | an amplifier reported clipping on a bay |
+| `on_audio_clip` | an amplifier reported the clip level of an output, 0 when clipping ended |
+| `on_audio_clip_changed` | the clip level kept for an output changed, `None` when its amplifier went offline or may have restarted |
 | `on_ir_captured` | a bay received an infrared signal |
 | `on_monitoring_pulse` | a device told every unit to check for new firmware |
 | `on_oneip_link_changed` | a device reported its remote control link with a OneIP unit |

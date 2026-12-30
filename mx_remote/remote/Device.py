@@ -511,6 +511,7 @@ class Device(DeviceBase):
 		# the next pass takes them out again, as a unit's does.
 		if not self.online:
 			self._bays_arrived = False
+			self._drop_clip_levels()
 		if self.online != self._online:
 			self._online = not self._online
 			if not self._online:
@@ -1292,6 +1293,7 @@ class Device(DeviceBase):
 			dropped = (self._v2ip_privacy is not None)
 			self._v2ip_privacy = None
 			dropped = self._drop_aes67_export() or dropped
+			self._drop_clip_levels()
 		self._last_ping = datetime.now()
 		changed = (self._hello != hello_frame)
 		# A unit about to reboot says so in its hello, and what it said about
@@ -1427,6 +1429,14 @@ class Device(DeviceBase):
 		return (data.received is not None) and (self._aes67_command is not None) \
 			and (max(data.received - self._aes67_commanded, 0.0) < AUDIO_REPORT_GUARD) \
 			and not self._aes67_command.shown_by(data.aes67)
+
+	def _drop_clip_levels(self) -> None:
+		'''Forget the clip levels of the outputs. An amplifier sends a level
+		only when it changes, so the end of clipping is never sent again when
+		it is missed, nor after a restart.'''
+		for bay in list(self.bays.values()):
+			if isinstance(bay, Bay):
+				bay.clip_level = None
 
 	def _drop_aes67_export(self) -> bool:
 		'''Forget the unit's AES67 export and the commands awaiting a report:

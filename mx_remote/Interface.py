@@ -1534,6 +1534,18 @@ class BayBase(ABC):
     def amp_settings(self) -> AmpZoneSettings|None:
         '''proamp zone settings'''
 
+    @property
+    @abstractmethod
+    def clip_level(self) -> int|None:
+        '''The clip level this ProAmp8 output last reported, 0 once clipping
+        ended. None until it reports one, and again once the amplifier went
+        offline or may have restarted.'''
+
+    @property
+    def clipping(self) -> bool:
+        '''True while this ProAmp8 output reports clipping, at any level.'''
+        return bool(self.clip_level)
+
     @abstractmethod
     def set_zone_settings(self, settings:AmpZoneSettings) -> bool:
         pass
@@ -5626,9 +5638,15 @@ class MxrCallbacks:
         pass
 
     def on_audio_clip(self, bay:BayBase, clip:int) -> None:
-        ''' called when an amplifier reported clipping on 'bay', with the value
-        it measured. Nothing reports the end of it. '''
+        ''' called for every clip level an amplifier reported for 'bay', 0 when
+        clipping ended '''
         pass
+
+    def on_audio_clip_changed(self, bay:BayBase, level:int|None) -> None:
+        ''' called when BayBase.clip_level of 'bay' changed, None when the
+        amplifier went offline or may have restarted '''
+        _LOGGER.debug(f"{bay} clip level changed: {level}")
+        self.on_bay_update(bay)
 
     def on_ir_captured(self, bay:BayBase, capture:IrCapture) -> None:
         ''' called when 'bay' received an infrared signal '''
