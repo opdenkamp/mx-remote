@@ -25,7 +25,10 @@ AMP = bytes([0x61]) * 16
 FIRST, SECOND = 9, 10
 
 seen = []
+reports = []
 class Events(mx_remote.MxrCallbacks):
+    def on_audio_clip(self, bay, clip):
+        reports.append((bay.port, clip))
     def on_audio_clip_changed(self, bay, level):
         seen.append((bay.port, level, bay.clip_level))
 
@@ -89,10 +92,10 @@ amp._last_ping -= timedelta(seconds=amp.offline_window)
 mx._probe_once()
 assert (first.clip_level, first.clipping) == (None, False)
 assert took() == [(FIRST, None, None)], 'and only the output that had a level changed'
+reports.clear()
 clip(FIRST, 2)
-mx._probe_once()
-assert first.clip_level is None, 'a level from an amplifier already offline does not stand'
-took()
+assert reports == [(FIRST, 2)], 'a report from an amplifier already offline is still reported'
+assert first.clip_level is None and took() == [], 'but its level is not kept'
 print('offline     : dropped, and not taken back until a hello')
 
 hello()

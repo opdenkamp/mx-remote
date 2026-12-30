@@ -36,9 +36,11 @@ class FrameAudioClip(FrameBase):
         return self.payload_u8(1)
 
     def process(self) -> None:
-        '''Keep the level on the bay and report it.'''
+        '''Report the level, and keep it on the bay while its device is online.'''
         if ((bay := self.bay) is not None) and ((clip := self.clip) is not None):
-            bay.clip_level = clip # pyright: ignore[reportAttributeAccessIssue]
+            # An offline device has no level: the 0 that ends it may never arrive.
+            if bay.device.online:
+                bay.clip_level = clip # pyright: ignore[reportAttributeAccessIssue]
             self.mxr.callbacks.on_audio_clip(bay, clip)
 
     def __str__(self) -> str:
